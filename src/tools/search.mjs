@@ -148,6 +148,14 @@ function expandPattern(pattern, cwd, ignored) {
 // ---------- matching ----------
 
 function buildContentRegex(pattern, { ignoreCase, multiline }) {
+  // Leading PCRE inline flags such as (?i) are not JavaScript syntax: map them
+  // to the equivalent flags instead of failing the whole search.
+  const inline = /^\(\?([ims]+)\)/.exec(pattern);
+  if (inline) {
+    pattern = pattern.slice(inline[0].length);
+    if (inline[1].includes("i")) ignoreCase = true;
+    if (inline[1].includes("s")) multiline = true;
+  }
   // `m` is always on: in a line-oriented search tool ^/$ are expected to
   // anchor at line boundaries, not at file start/end. `s` stays opt-in.
   const flags = (ignoreCase ? "i" : "") + "m" + (multiline ? "s" : "") + "g";

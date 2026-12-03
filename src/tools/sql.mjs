@@ -3,6 +3,7 @@
 // Actions: connect, query, queries, tables, table, functions, function,
 // enums, types, relationships, search, lint.
 import { resolve, sep } from "node:path";
+import { readFileSync } from "node:fs";
 import { mcpText, mcpError } from "../lib/errors.mjs";
 import { enforceSqlPolicy, duckdbPolicy } from "../lib/sql-policy.mjs";
 import { loadSettings } from "../lib/config.mjs";
@@ -238,6 +239,35 @@ function checkedDuckPolicy(dbPath, cwd) {
   return duck;
 }
 
+// Local MySQL without a password in the URL: take user/password from the
+// dotenv file named by the `sqlLocalEnvFile` setting (MYSQL_USER, default
+// root; MYSQL_PASSWORD). Kept out of the connection string so the secret is
+// never cached, echoed or written to session files.
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function readEnvFile(path) {
+  const env = {};
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (!m) continue;
+    env[m[1]] = m[2].replace(/^(["'])(.*)\1$/, "$2");
+  }
+  return env;
+}
+
+export function localMysqlCredentials(connectionString) {
+  const file = loadSettings().sqlLocalEnvFile;
+  if (typeof file !== "string" || !file) return {};
+  let url;
+  try { url = new URL(connectionString); } catch { return {}; }
+  if (!LOCAL_HOSTS.has(url.hostname.toLowerCase()) || url.password) return {};
+  let env;
+  try { env = readEnvFile(file); } catch { return {}; }
+  const user = env.MYSQL_USER || "root";
+  if (!env.MYSQL_PASSWORD || (url.username && decodeURIComponent(url.username) !== user)) return {};
+  return { user, password: env.MYSQL_PASSWORD };
+}
+
 async function connectDriver(connectionString, dialectOverride, cwd, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const dialect = dialectOverride ?? detectDialect(connectionString);
   if (!dialect) {
@@ -281,7 +311,7 @@ async function connectDriver(connectionString, dialectOverride, cwd, timeoutMs =
       };
     } else if (dialect === "mysql") {
       const { default: mysql } = await import("mysql2");
-      const raw = mysql.createConnection({ uri: connectionString, connectTimeout: timeoutMs });
+      const raw = mysql.createConnection({ uri: connectionString, connectTimeout: timeoutMs, ...localMysqlCredentials(connectionString) });
       raw.on("error", () => {});
       try {
         await sqlDeadline(() => new Promise((done, reject) => raw.connect((error) => error ? reject(error) : done())), timeoutMs, () => raw.destroy());

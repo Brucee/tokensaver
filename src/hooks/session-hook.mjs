@@ -173,11 +173,16 @@ function handlePreToolUse(input) {
   const toolName = input.tool_name ?? "";
   const toolInput = input.tool_input ?? {};
 
+  // Auto mode's server-side classifier voids the verdict of every call in a
+  // response once one of them is rewritten ("gave no verdict"), so in auto
+  // mode we never return updatedInput: the MCP server resolves cwd itself.
+  const canRewrite = input.permission_mode !== "auto";
+
   // Our own MCP tools get the session cwd injected when the model omits it.
   const tools = ownTools();
   if (tools.re.test(toolName)) {
     const nudge = toolName === tools.edit ? editBatchingNudge(toolInput, input.session_id) : undefined;
-    if (typeof input.cwd === "string" && input.cwd && !(typeof toolInput.cwd === "string" && toolInput.cwd)) {
+    if (canRewrite && typeof input.cwd === "string" && input.cwd && !(typeof toolInput.cwd === "string" && toolInput.cwd)) {
       return {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -210,6 +215,14 @@ function handlePreToolUse(input) {
   // would not exist there.
   if (HOST.capabilities.nativeAgents && (toolName === "Task" || toolName === "Agent") && typeof toolInput.subagent_type === "string") {
     if (toolInput.subagent_type === BUILTIN_EXPLORE) {
+      if (!canRewrite) {
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            additionalContext: `Next time use subagent_type "${OWN_AGENT}" instead of "${BUILTIN_EXPLORE}": it uses ${tools.search} and is faster.`,
+          },
+        };
+      }
       return {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",

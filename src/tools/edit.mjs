@@ -25,6 +25,21 @@ const LARGE_OLD_STRING_LINES = 50;
 
 const lineWord = (n) => (Math.abs(n) === 1 ? "line" : "lines");
 
+// Windows: another process (dev server watcher, antivirus, sync client) can
+// briefly hold the file open, and open() fails with UNKNOWN/EBUSY/EPERM.
+const TRANSIENT_WRITE_CODES = new Set(["UNKNOWN", "EBUSY", "EPERM"]);
+const WRITE_RETRIES = 3;
+function writeFileRetry(path, data) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return writeFileSync(path, data, "utf8");
+    } catch (e) {
+      if (!TRANSIENT_WRITE_CODES.has(e.code) || attempt >= WRITE_RETRIES) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * 2 ** attempt);
+    }
+  }
+}
+
 function offsetToLine(text, offset) {
   let line = 1;
   for (let i = 0; i < offset && i < text.length; i++) {
@@ -475,7 +490,7 @@ async function applyFileEdits(rawPath, edits, cwd) {
   let state = applyState(localErrors, total);
   if (anyApplied) {
     mkdirSync(dirname(absPath), { recursive: true });
-    writeFileSync(absPath, content, "utf8");
+    writeFileRetry(absPath, content);
   }
 
   const fileLabel = applied.length === 0
@@ -724,7 +739,7 @@ async function applyNotebookEdits(rawPath, pathPart, absPath, edits, cellTarget,
 
   if (applied.length > 0) {
     mkdirSync(dirname(absPath), { recursive: true });
-    writeFileSync(absPath, JSON.stringify(nb, null, 1) + "\n", "utf8");
+    writeFileRetry(absPath, JSON.stringify(nb, null, 1) + "\n");
   }
   const labels = applied.map((a) => a.label).join("; ");
   let text = applied.length ? `${pathPart} (${labels})` : "";

@@ -22,6 +22,7 @@ Run `--show` for the full list. Main keys:
 - `syntaxValidation` — tree-sitter/`node --check` advisory on Edit
 - `autoSessionTitle`, `spinnerVerbs`, `defaultAgent` — **Claude only**; saved but inert on Codex
 - `updateCheck` — daily update notification
+- `sqlLocalEnvFile` — path of a dotenv file with `MYSQL_USER` (default `root`) and `MYSQL_PASSWORD`, used by `Sql` for passwordless `mysql://` URLs on localhost. A string, so set it by editing `<plugin home>/settings.json`: the CLI accepts booleans only
 - `sql` — JSON policy in the host settings file under `tokensaver.sql`; Claude uses its shared settings, Codex uses `<plugin home>/host-settings.json`
 
 When the user asks for a behavior with no matching key, say so. The CLI rejects unknown keys and non-boolean values for boolean settings. `attribution` is not a supported CLI setting; tool preloading is configured in `.mcp.json`.

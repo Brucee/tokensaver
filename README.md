@@ -1,6 +1,6 @@
 # tokenSaver
 
-Current release: **1.0.9**.
+Current release: **1.0.10**.
 
 A Claude Code **and Codex CLI** plugin that compresses tool round-trips — smart file search, batch editing with fuzzy matching, and SQL introspection in single MCP calls — and accounts for the calls it saves (status line on Claude Code, `tokensaver savings` on Codex).
 
@@ -260,6 +260,7 @@ special auth (ChatGPT OAuth, AWS Sig4) are not implemented.
 | `TOKENSAVER_FEATURE_<FLAG>` | env override per flag |
 | `TOKENSAVER_HOME` | relocate plugin state and the Codex SQL-policy file |
 | `TOKENSAVER_NODE` | pin the Node runtime for scripts |
+| `sqlLocalEnvFile` in `<plugin home>/settings.json` | path of a dotenv file (`MYSQL_USER`, default `root`; `MYSQL_PASSWORD`) whose credentials `Sql` uses for `mysql://` URLs on localhost that carry no password. Keep the file outside any web-served folder |
 
 ## Development
 

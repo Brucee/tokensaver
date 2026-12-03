@@ -4,6 +4,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { fileURLToPath } from "node:url";
 import { runSearch } from "../src/tools/search.mjs";
 import { runEdit } from "../src/tools/edit.mjs";
 import { runSql } from "../src/tools/sql.mjs";
@@ -12,6 +13,20 @@ const server = new McpServer({
   name: "tokensaver-code",
   version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.8",
 });
+
+// Base directory when the call carries no cwd (the PreToolUse hook does not
+// inject it in auto mode): the client's first file:// root, else our own cwd.
+async function sessionCwd() {
+  if (!server.server.getClientCapabilities()?.roots) return process.cwd();
+  try {
+    const { roots } = await server.server.listRoots(undefined, { timeout: 2000 });
+    const root = roots?.find((r) => typeof r.uri === "string" && r.uri.startsWith("file:"));
+    return root ? fileURLToPath(root.uri) : process.cwd();
+  } catch {
+    return process.cwd();
+  }
+}
+const baseCwd = async (args) => (args.cwd ? process.cwd() : sessionCwd());
 
 // --- Schemas (per MCP SDK zod shape) ---------------------------------------
 
@@ -76,7 +91,7 @@ server.registerTool(
       list_importers: z.boolean().optional().describe("TS/JS only. Default false. True appends, after each TS/JS file, the list of modules importing it (`Imported by`)."),
     },
   },
-  (args) => runSearch(args, { cwd: process.cwd() }),
+  async (args) => runSearch(args, { cwd: await baseCwd(args) }),
 );
 
 server.registerTool(
@@ -105,7 +120,7 @@ server.registerTool(
         .describe("All edits for this task in one array — batch across files rather than splitting into separate calls."),
     },
   },
-  (args) => runEdit(args, { cwd: process.cwd() }),
+  async (args) => runEdit(args, { cwd: await baseCwd(args) }),
 );
 
 server.registerTool(
@@ -114,7 +129,7 @@ server.registerTool(
     title: "Sql",
     description:
       "Query database schema structure or run SQL against a live database (PostgreSQL, MySQL/MariaDB, SQLite, DuckDB) — use it instead of reading .sql schema dumps.\n\n" +
-      "Use action='search' for schema keyword searches and 'relationships' for foreign keys. Pass connection_string with any action to auto-connect; 'connect' only checks connectivity. Batch statements with action='queries' and queries[]. Rows default to CSV; use 'json-csv' for columnar JSON or 'table' for a grid. If no connection string is available, ask the user for one; do not search for credentials.",
+      "Use action='search' for schema keyword searches and 'relationships' for foreign keys. Pass connection_string with any action to auto-connect; 'connect' only checks connectivity. Batch statements with action='queries' and queries[]. Rows default to CSV; use 'json-csv' for columnar JSON or 'table' for a grid. For a local MySQL (localhost) pass the URL without a password, e.g. mysql://root@localhost/db: tokenSaver adds the local credentials when they are configured. If no connection string is available, ask the user for one; do not search for credentials.",
     inputSchema: {
       cwd: z.string().optional().describe("Absolute path used as the base for relative path arguments."),
       action: z
@@ -144,7 +159,7 @@ server.registerTool(
       max_line_length: z.number().optional().describe("Max characters per output row (default 1000, 0 = unlimited)."),
     },
   },
-  (args) => runSql(args),
+  async (args) => runSql(args.cwd ? args : { ...args, cwd: await sessionCwd() }),
 );
 
 await server.connect(new StdioServerTransport());

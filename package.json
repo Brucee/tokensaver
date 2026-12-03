@@ -1,6 +1,6 @@
 {
   "name": "tokensaver",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "tokenSaver — smart search, batch editing, SQL introspection and cost-optimized subagent delegation for Claude Code and Codex",
   "type": "module",
   "scripts": {
