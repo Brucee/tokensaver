@@ -1,6 +1,6 @@
 # tokenSaver
 
-Current release: **1.0.10**.
+Current release: **1.0.11**.
 
 A Claude Code **and Codex CLI** plugin that compresses tool round-trips — smart file search, batch editing with fuzzy matching, and SQL introspection in single MCP calls — and accounts for the calls it saves (status line on Claude Code, `tokensaver savings` on Codex).
 

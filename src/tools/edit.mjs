@@ -29,10 +29,10 @@ const lineWord = (n) => (Math.abs(n) === 1 ? "line" : "lines");
 // briefly hold the file open, and open() fails with UNKNOWN/EBUSY/EPERM.
 const TRANSIENT_WRITE_CODES = new Set(["UNKNOWN", "EBUSY", "EPERM"]);
 const WRITE_RETRIES = 3;
-function writeFileRetry(path, data) {
+export function writeFileRetry(path, data, write = writeFileSync) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return writeFileSync(path, data, "utf8");
+      return write(path, data, "utf8");
     } catch (e) {
       if (!TRANSIENT_WRITE_CODES.has(e.code) || attempt >= WRITE_RETRIES) throw e;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * 2 ** attempt);

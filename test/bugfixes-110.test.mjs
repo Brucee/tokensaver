@@ -2,13 +2,14 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { runSearch } from "../src/tools/search.mjs";
 import { runSql, closeSqlConnections, localMysqlCredentials } from "../src/tools/sql.mjs";
+import { writeFileRetry } from "../src/tools/edit.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOK = join(HERE, "..", "scripts", "session-hook.cjs");
@@ -82,4 +83,40 @@ test("Sql: local MySQL without password takes credentials from sqlLocalEnvFile",
   assert.equal(options.password, "s3cr:et");
   assert.equal(options.uri, "mysql://root@localhost/db");
   assert.doesNotMatch(r.content[0].text, /s3cr/);
+});
+
+function flakyWriter(failures, code = "EBUSY") {
+  const calls = [];
+  const write = (...args) => {
+    calls.push(args);
+    if (calls.length <= failures) throw Object.assign(new Error(code), { code });
+  };
+  return { write, calls };
+}
+
+test("Edit write retry: transient EBUSY is retried until it succeeds", () => {
+  const w = flakyWriter(2);
+  writeFileRetry("f.txt", "data", w.write);
+  assert.equal(w.calls.length, 3);
+  assert.deepEqual(w.calls[2], ["f.txt", "data", "utf8"]);
+});
+
+test("Edit write retry: gives up after 3 retries", () => {
+  const w = flakyWriter(Infinity, "EPERM");
+  assert.throws(() => writeFileRetry("f.txt", "data", w.write), { code: "EPERM" });
+  assert.equal(w.calls.length, 4);
+});
+
+test("Edit write retry: non-transient error is thrown at once", () => {
+  const w = flakyWriter(Infinity, "ENOENT");
+  assert.throws(() => writeFileRetry("f.txt", "data", w.write), { code: "ENOENT" });
+  assert.equal(w.calls.length, 1);
+});
+
+test("hooks.json: PreToolUse has a matcher, PostToolUse is not registered", () => {
+  const hooks = JSON.parse(readFileSync(join(HERE, "..", "hooks", "hooks.json"), "utf8")).hooks;
+  const re = new RegExp(`^(?:${hooks.PreToolUse[0].matcher})$`);
+  for (const t of ["Read", "Bash", "PowerShell", "Agent", "mcp__plugin_tokensaver_code__Search", "mcp__code__Edit", "mcp__plugin_tokensaver_code__Sql"]) assert.ok(re.test(t), t);
+  for (const t of ["REPL", "WebFetch", "mcp__plugin_claude-mem_mcp-search__search"]) assert.ok(!re.test(t), t);
+  assert.equal(hooks.PostToolUse, undefined);
 });

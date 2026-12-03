@@ -23,16 +23,7 @@
     ],
     "PreToolUse": [
       {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node --no-warnings=ExperimentalWarning \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.cjs\""
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
+        "matcher": "Read|Grep|Glob|Edit|Write|NotebookEdit|apply_patch|Task|Agent|Bash|PowerShell|mcp__.*__(Search|Edit|Sql)",
         "hooks": [
           {
             "type": "command",
