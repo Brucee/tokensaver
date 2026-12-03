@@ -27,6 +27,12 @@ test("PreToolUse: cat → Search nudge, never blocks", () => {
   assert.match(h.additionalContext, /Search/);
 });
 
+test("PreToolUse: Bash from Code Mode REPL (tool_use_id repl_) → silent", () => {
+  for (const command of ["cat src/app.ts", "sed -i 's/a/b/' f.txt", "sqlite3 db.sqlite 'select 1'"]) {
+    assert.equal(runHook({ ...base, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "repl_abc123", tool_input: { command } }), undefined, command);
+  }
+});
+
 test("PreToolUse: sed -i → Edit nudge", () => {
   const out = runHook({ ...base, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "sed -i 's/a/b/' f.txt" } });
   assert.match(out.hookSpecificOutput.additionalContext, /Edit/);

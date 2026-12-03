@@ -199,6 +199,11 @@ function handlePreToolUse(input) {
 
   if (flags.toolRedirect === false) return undefined;
 
+  // Code Mode: shell commands run from inside a REPL script arrive as Bash
+  // with tool_use_id "repl_…". There Search/Edit are also called from the
+  // script, so the "use Search, not Bash" nudge is misleading noise.
+  const fromRepl = typeof input.tool_use_id === "string" && input.tool_use_id.startsWith("repl_");
+
   // Built-in search/edit tools → nudge toward our fused tools.
   const builtin = classifyBuiltinTool(toolName);
   if (builtin) {
@@ -239,7 +244,7 @@ function handlePreToolUse(input) {
   // Shell classification — Bash on unix, PowerShell on Windows hosts.
   // Codex reports its exec shell as "Bash" even on Windows, where commands are
   // really PowerShell — enable the PS pattern set there too (verified live).
-  if ((toolName === "Bash" || toolName === "PowerShell") && typeof toolInput.command === "string") {
+  if (!fromRepl && (toolName === "Bash" || toolName === "PowerShell") && typeof toolInput.command === "string") {
     const ps = toolName === "PowerShell" || (HOST.name === "codex" && process.platform === "win32");
     const msg = classifyBash(toolInput.command, toolName, ps);
     if (msg) {
