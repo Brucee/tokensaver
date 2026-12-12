@@ -27,6 +27,11 @@ export function hostSettingsFile() {
   return join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "settings.json");
 }
 
+// Claude assigns these IDs to the calls inside Code Mode, not the REPL wrapper.
+export function isCodeModeCall(id) {
+  return typeof id === "string" && (id.startsWith("repl_") || id.startsWith("toolu_cc_"));
+}
+
 // Native tool names as they appear in tool_name / permission decisions.
 export const toolNames = {
   mcpPrefix: "mcp__plugin_tokensaver_code__",
@@ -53,4 +58,4 @@ export const capabilities = {
   router: true,            // ANTHROPIC_BASE_URL loopback daemon
 };
 
-export default { name, homeDir, legacyHome, normalizeHookInput, hostSettingsFile, toolNames, capabilities };
+export default { name, homeDir, legacyHome, normalizeHookInput, hostSettingsFile, toolNames, capabilities, isCodeModeCall };

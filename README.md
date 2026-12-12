@@ -1,6 +1,6 @@
 # tokenSaver
 
-Current release: **1.0.12**.
+Current release: **1.0.13**.
 
 A Claude Code **and Codex CLI** plugin that compresses tool round-trips — smart file search, batch editing with fuzzy matching, and SQL introspection in single MCP calls — and accounts for the calls it saves (status line on Claude Code, `tokensaver savings` on Codex).
 
@@ -58,16 +58,22 @@ The review selects up to 7 lenses. On Codex it respects the concurrency limit re
 
 - `SessionStart` — primes session state; on Claude Code, registers the status line.
 - `UserPromptSubmit` — updates savings accounting; on Claude Code, derives the session title.
-- `PostToolUse`, `Stop`, `SubagentStop` — incremental savings accounting from the transcript (subagent usage merged per agent).
+- `PreToolUse`, `Stop`, `SubagentStop` — incremental savings accounting from the transcript (subagent usage merged per agent).
 - `PreCompact` / `PostCompact` — arm and inject the post-compaction digest (see below).
-- `PreToolUse` — injects `cwd` into plugin tool calls; suggests `Search`/`Edit`/`Sql` when a Bash command re-implements them (`cat`/`grep`/`find`/`ls`/`sed -i`/`psql`/`mysql`/`sqlite3`…); on Claude Code, redirects `Task(Explore)` to the Haiku agent. On Windows Codex, PowerShell file operations and `apply_patch` receive the corresponding MCP hints.
+- `PreToolUse` also suggests `Search`/`Edit`/`Sql` for equivalent shell operations. On Windows Codex, PowerShell file operations and `apply_patch` receive the corresponding MCP hints. Outside auto mode the hook fills in a missing `cwd` and redirects Claude's built-in Explore agent to `tokensaver:explore`. In auto mode the MCP server resolves a missing `cwd`.
 - `StopFailure` — safe no-op logging.
 
 All hooks read the hook envelope on stdin, answer JSON on stdout, never throw, and always exit 0.
 
 ### Savings
 
-Every successful MCP call is mapped to the native calls it replaced (`Edit` batch of 10 edits on 3 files → 13.5 calls). The engine parses your transcript JSONL incrementally (byte-offset scanning, `requestId` dedup, failed results don't count) and rolls up session + daily + lifetime stats under `~/.claude/tokensaver/` (`~/.codex/tokensaver/` on Codex, parsed from `rollout-*.jsonl` — subagent usage is tracked per-agent and merged). On Claude Code the status line rotates the numbers; on Codex use `tokensaver savings`. Codex input accounting separates ordinary input, cache reads and cache writes. If a multi-call `exec` wrapper reports an error, the wrapper earns no savings credit because individual successful calls cannot be reliably identified. Previously recorded cost estimates keep their original calculation.
+Each successful tokenSaver call has an estimated equivalent number of native calls (10 edits across 3 files count as 13). The engine parses your transcript JSONL incrementally (byte-offset scanning, `requestId` dedup, failed results don't count) and rolls up session + daily + lifetime stats under `~/.claude/tokensaver/` (`~/.codex/tokensaver/` on Codex, parsed from `rollout-*.jsonl` — subagent usage is tracked per-agent and merged). On Claude Code the status line rotates the numbers; on Codex use `tokensaver savings`. Codex input accounting separates ordinary input, cache reads and cache writes. If a multi-call `exec` wrapper reports an error, the wrapper earns no savings credit because individual successful calls cannot be reliably identified. Previously recorded cost estimates keep their original calculation.
+
+### Claude Code Mode
+
+A single [Code Mode](https://code.claude.com/docs/en/code-mode#trace-calls-from-code) script can run many tools in one model turn. tokenSaver recognizes both `repl_` and `toolu_cc_` call IDs and suppresses shell and edit-batching reminders inside scripts. Synthetic transcript entries contribute tool activity without changing the model, turn count or context size.
+
+The session segment shows successful tokenSaver calls by tool when all of them ran inside Code Mode. For mixed sessions, only direct calls contribute to estimated roundtrips, time, tokens and cost saved. The CLI field `codeModeCalls` counts the subset of `totalSaverCalls` made inside scripts. Previously saved statistics stay unchanged.
 
 ### Recall
 

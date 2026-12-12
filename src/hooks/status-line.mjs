@@ -36,8 +36,14 @@ const ROTATE_SECONDS = 20;
 const CONTEXT_WARN_TOKENS = 200_000;
 
 function sessionSegment(stats) {
+  if (stats.codeModeCalls > 0 && stats.codeModeCalls === stats.totalSaverCalls) {
+    const kinds = Object.entries(stats.saverCallsByKind).map(([kind, n]) => `${kind} ${plainCount(n)}`);
+    const count = `${plainCount(stats.codeModeCalls)} ${stats.codeModeCalls === 1 ? "call" : "calls"}`;
+    return `${BRAND} Code Mode · ${DIM_GREEN}${[count, ...kinds].join(" · ")}${RESET}  `;
+  }
+  const scope = stats.codeModeCalls > 0 ? "savings (direct calls only)" : "session savings";
   return (
-    `${BRAND} est. session savings: ${DIM_GREEN}${money(stats.costSavedInUsd)}${RESET}` +
+    `${BRAND} est. ${scope}: ${DIM_GREEN}${money(stats.costSavedInUsd)}${RESET}` +
     ` · ${DIM_GREEN}${compactNumber(stats.tokensSaved)} tokens${RESET}` +
     ` · ${DIM_GREEN}${durationMs(stats.timeSavedInMs)}${RESET}` +
     ` · ${DIM_GREEN}${plainCount(stats.callsSaved)} roundtrips${RESET}  `

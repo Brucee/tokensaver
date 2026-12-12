@@ -33,6 +33,30 @@ test("PreToolUse: Bash from Code Mode REPL (tool_use_id repl_) → silent", () =
   }
 });
 
+test("PreToolUse: Code Mode shell calls stay quiet without silencing direct calls", () => {
+  for (const [tool_name, command] of [["Bash", "cat app.ts"], ["PowerShell", "Get-Content app.ts"]]) {
+    const event = { ...base, hook_event_name: "PreToolUse", tool_name, tool_input: { command } };
+    for (const tool_use_id of ["repl_abc", "toolu_cc_abc"]) {
+      assert.equal(runHook({ ...event, tool_use_id }), undefined);
+    }
+    const direct = runHook({ ...event, tool_use_id: "toolu_abc" });
+    assert.match(direct.hookSpecificOutput.additionalContext, /Search/);
+  }
+});
+
+test("PreToolUse: Code Mode Edit keeps cwd injection and skips batching reminders", () => {
+  const event = {
+    ...base, session_id: "code-mode", hook_event_name: "PreToolUse",
+    tool_name: "mcp__plugin_tokensaver_code__Edit", tool_input: { edits: [{ file_path: "a" }] },
+  };
+  for (const tool_use_id of ["repl_a", "toolu_cc_b"]) {
+    assert.deepEqual(runHook({ ...event, tool_use_id }).hookSpecificOutput, {
+      hookEventName: "PreToolUse", updatedInput: { ...event.tool_input, cwd: base.cwd },
+    });
+  }
+  assert.equal(runHook({ ...event, tool_use_id: "toolu_cc_c", permission_mode: "auto" }), undefined);
+});
+
 test("PreToolUse: sed -i → Edit nudge", () => {
   const out = runHook({ ...base, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "sed -i 's/a/b/' f.txt" } });
   assert.match(out.hookSpecificOutput.additionalContext, /Edit/);

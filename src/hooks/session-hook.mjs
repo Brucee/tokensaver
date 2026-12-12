@@ -169,8 +169,10 @@ function classifyBuiltinTool(toolName) {
 }
 
 function handlePreToolUse(input) {
-  const flags = loadProjectFlags(input.cwd);
   const toolName = input.tool_name ?? "";
+  const fromRepl = HOST.isCodeModeCall?.(input.tool_use_id);
+  // One script can already batch shell and MCP operations in one model turn.
+  if (fromRepl && (toolName === "Bash" || toolName === "PowerShell")) return undefined;
   const toolInput = input.tool_input ?? {};
 
   // Auto mode's server-side classifier voids the verdict of every call in a
@@ -181,7 +183,7 @@ function handlePreToolUse(input) {
   // Our own MCP tools get the session cwd injected when the model omits it.
   const tools = ownTools();
   if (tools.re.test(toolName)) {
-    const nudge = toolName === tools.edit ? editBatchingNudge(toolInput, input.session_id) : undefined;
+    const nudge = !fromRepl && toolName === tools.edit ? editBatchingNudge(toolInput, input.session_id) : undefined;
     if (canRewrite && typeof input.cwd === "string" && input.cwd && !(typeof toolInput.cwd === "string" && toolInput.cwd)) {
       return {
         hookSpecificOutput: {
@@ -197,12 +199,7 @@ function handlePreToolUse(input) {
     return undefined;
   }
 
-  if (flags.toolRedirect === false) return undefined;
-
-  // Code Mode: shell commands run from inside a REPL script arrive as Bash
-  // with tool_use_id "repl_…". There Search/Edit are also called from the
-  // script, so the "use Search, not Bash" nudge is misleading noise.
-  const fromRepl = typeof input.tool_use_id === "string" && input.tool_use_id.startsWith("repl_");
+  if (loadProjectFlags(input.cwd).toolRedirect === false) return undefined;
 
   // Built-in search/edit tools → nudge toward our fused tools.
   const builtin = classifyBuiltinTool(toolName);
@@ -244,7 +241,7 @@ function handlePreToolUse(input) {
   // Shell classification — Bash on unix, PowerShell on Windows hosts.
   // Codex reports its exec shell as "Bash" even on Windows, where commands are
   // really PowerShell — enable the PS pattern set there too (verified live).
-  if (!fromRepl && (toolName === "Bash" || toolName === "PowerShell") && typeof toolInput.command === "string") {
+  if ((toolName === "Bash" || toolName === "PowerShell") && typeof toolInput.command === "string") {
     const ps = toolName === "PowerShell" || (HOST.name === "codex" && process.platform === "win32");
     const msg = classifyBash(toolInput.command, toolName, ps);
     if (msg) {
@@ -320,11 +317,13 @@ async function handlePostCompact(input) {
   if (recovery) parts.push(recovery);
 
   const s = sessionStatsSummary(state);
-  const lines = [
-    `tokenSaver session digest after compaction:`,
-    `- calls saved: ${Math.round(s.callsSaved)} (of ${s.equivalentNativeToolCalls} equivalent native calls)`,
-    `- tokens saved: ${s.tokensSaved}, cost saved: $${s.costSavedInUsd.toFixed(4)}`,
-  ];
+  const lines = ["tokenSaver session digest after compaction:"];
+  if (s.codeModeCalls) lines.push(`- Code Mode calls: ${s.codeModeCalls} (excluded from savings estimates)`);
+  if (!s.codeModeCalls || s.codeModeCalls < s.totalSaverCalls) {
+    const basis = s.codeModeCalls ? "direct calls only" : `of ${s.equivalentNativeToolCalls} equivalent native calls`;
+    lines.push(`- calls saved: ${Math.round(s.callsSaved)} (${basis})`);
+    lines.push(`- tokens saved: ${s.tokensSaved}, cost saved: $${s.costSavedInUsd.toFixed(4)}`);
+  }
   if (s.codeEditLines) lines.push(`- edited lines: ${s.codeEditLines.linesAdded ?? 0}+ ${s.codeEditLines.linesRemoved ?? 0}-`);
   parts.push(lines.join("\n"));
   return { hookSpecificOutput: { hookEventName: "PostCompact", additionalContext: parts.join("\n\n") } };
@@ -399,7 +398,6 @@ if (input && typeof input === "object") {
         case "SessionStart":
         case "UserPromptSubmit":
         case "PreToolUse":
-        case "PostToolUse":
         case "Stop":
         case "SubagentStop":
           // agent_transcript_path is the subagent's own file at stop time;

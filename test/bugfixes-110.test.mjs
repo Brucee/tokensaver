@@ -115,8 +115,8 @@ test("Edit write retry: non-transient error is thrown at once", () => {
 
 test("hooks.json: PreToolUse has a matcher, PostToolUse is not registered", () => {
   const hooks = JSON.parse(readFileSync(join(HERE, "..", "hooks", "hooks.json"), "utf8")).hooks;
-  const re = new RegExp(`^(?:${hooks.PreToolUse[0].matcher})$`);
+  const re = new RegExp(hooks.PreToolUse[0].matcher);
   for (const t of ["Read", "Bash", "PowerShell", "Agent", "mcp__plugin_tokensaver_code__Search", "mcp__code__Edit", "mcp__plugin_tokensaver_code__Sql"]) assert.ok(re.test(t), t);
-  for (const t of ["REPL", "WebFetch", "mcp__plugin_claude-mem_mcp-search__search"]) assert.ok(!re.test(t), t);
+  for (const t of ["REPL", "WebFetch", "TaskList", "ToolSearch", "mcp__other__Edit", "mcp__other__Search", "mcp__plugin_claude-mem_mcp-search__search"]) assert.ok(!re.test(t), t);
   assert.equal(hooks.PostToolUse, undefined);
 });

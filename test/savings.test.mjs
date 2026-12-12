@@ -114,9 +114,53 @@ test("requestId dedup on resumed scan", () => {
   assert.equal(state.usage.turnCount, 3); // req1, req2, req3 — not 4
 });
 
+test("Code Mode keeps virtual calls across scans without billing extra turns or estimating roundtrips", () => {
+  const path = join(HOME, "repl.jsonl");
+  const model = "claude-opus-5-5";
+  const virtual = (id, name) => JSON.stringify({
+    type: "assistant", isVirtual: true,
+    message: {
+      model: "<synthetic>", stop_reason: "stop_sequence", usage: { input_tokens: 0, output_tokens: 0 },
+      content: [{ type: "tool_use", id, name, input: {} }],
+    },
+  });
+  writeFileSync(path, [
+    assistant("r1", model, {}, [{ id: "outer", name: "REPL" }]),
+    virtual("repl_a", SEARCH), virtual("toolu_cc_b", SQL), virtual("repl_c", EDIT),
+  ].join("\n") + "\n");
+  const first = updateSessionFromTranscript("repl", path);
+  assert.equal(first.usage.turnCount, 1);
+  assert.equal(first.usage.toolUseCount, 4);
+  assert.equal(first.parent.model, model);
+  assert.equal(first.parent.lastContextTokens, 6500);
+  appendFileSync(path, [toolResult("toolu_cc_b"), toolResult("repl_c", true), toolResult("repl_a")].join("\n") + "\n");
+  const state = updateSessionFromTranscript("repl", path);
+  assert.equal(state.totalSaverCalls, 2);
+  assert.equal(state.codeModeCalls, 2);
+  assert.deepEqual(state.saverCallsByKind, { Search: 1, Sql: 1 });
+  assert.equal(state.equivalentNativeToolCalls, 7);
+  assert.equal(state.accumulatedSavings.callsSaved, 0);
+  assert.equal(state.accumulatedSavings.tokensSaved, 0);
+  assert.equal(state.accumulatedSavings.costSavedInUsd, 0);
+  assert.equal(Object.values(state.dailySavings).reduce((n, d) => n + d.toolCallCount, 0), 2);
+});
+
 test("lifetimeStats aggregates sessions", () => {
   const lt = lifetimeStats();
   assert.ok(lt.callsSaved > 4);
   assert.equal(lt.timeSavedInMs, lt.callsSaved * 8800);
   assert.equal(lt.sessionCount, 1);
+});
+
+test("mixed session credits only direct calls for roundtrip estimates", () => {
+  const path = join(HOME, "mixed.jsonl");
+  writeFileSync(path, [
+    assistant("r1", "claude-sonnet-4-6", {}, [{ id: "direct", name: SEARCH }, { id: "toolu_cc_x", name: SQL }]),
+    toolResult("direct"), toolResult("toolu_cc_x"),
+  ].join("\n") + "\n");
+  updateSessionFromTranscript("mixed", path);
+  const state = loadSessionState("mixed");
+  assert.equal(state.codeModeCalls, 1);
+  assert.equal(state.totalSaverCalls, 2);
+  assert.ok(Math.abs(state.accumulatedSavings.callsSaved - (2 / 1.29 - 1)) < 1e-9);
 });

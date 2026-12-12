@@ -60,6 +60,21 @@ test("status line rotates through every tip with default segments", () => {
   rmSync(home, { recursive: true, force: true });
 });
 
+test("status line shows Code Mode activity without projecting savings", () => {
+  const { home, env } = statusLineEnv();
+  const out = renderStatus({ ...env, TOKENSAVER_STATUS_NOW_MS: "60000" }, home, "repl", {
+    parent: { saverCalls: 2, codeModeCalls: 2, saverCallsByKind: { Search: 2 } },
+    subagents: { agent: { saverCalls: 1, codeModeCalls: 1, saverCallsByKind: { Edit: 1 } } },
+  });
+  assert.match(out, /Code Mode.*3 calls.*Search 2.*Edit 1/);
+  assert.doesNotMatch(out, /roundtrips|\$/);
+  const mixed = renderStatus({ ...env, TOKENSAVER_STATUS_NOW_MS: "60000" }, home, "mixed", {
+    parent: { saverCalls: 2, codeModeCalls: 1, savings: { callsSaved: 1 } },
+  });
+  assert.match(mixed, /direct calls only/);
+  rmSync(home, { recursive: true, force: true });
+});
+
 test("status line rotates segments on a 20s clock", () => {
   const { home, env } = statusLineEnv();
   const state = { parent: { usage: { turnCount: 1 }, saverCalls: 1, savings: { callsSaved: 1, timeSavedInMs: 25000, tokensSaved: 10, costSavedInUsd: 0.01 } } };

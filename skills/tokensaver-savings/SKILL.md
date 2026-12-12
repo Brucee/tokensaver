@@ -15,6 +15,7 @@ tokenSaver estimates what its MCP calls would have cost as native tool calls.
   - `Edit` → `max(edits,1) + max(files,1)`
   - `Search` → `2 + extra globs + (regex?1:0) + (summary?1:0)`
   - `Sql` → `5` flat, anything else → `1`
+- In Claude Code Mode, `codeModeCalls` counts successful tokenSaver calls inside scripts. These calls contribute to `totalSaverCalls`, the tool breakdown and equivalent native calls. Exclude them and their equivalents from the formula below because a script can perform multiple operations in one model turn. Report activity counts for Code Mode and label mixed-session estimates as direct calls only. Older saved statistics retain their original calculation.
 - `callsSaved = max(0, equivalent / 1.29 − actualCalls)` — roundtrips avoided; 1.29 is the measured number of native tool calls the model already packs per turn, so the value can be fractional.
 - `timeSaved = callsSaved × 8.8s` (measured mean of a native file-op roundtrip). Session and lifetime time are recomputed from `callsSaved`, so older sessions follow the current constant.
 - `tokensSaved = callsSaved × avgTokensPerTurn` (no multiplier).

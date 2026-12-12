@@ -3,6 +3,7 @@
 // saved calls into time/tokens/cost using the session's average per-turn usage.
 import { readFileSync, statSync, readdirSync, openSync, readSync, closeSync } from "node:fs";
 import { join } from "node:path";
+import { isCodeModeCall } from "../host/claude.mjs";
 import { tokensaverHome, ensureHome, writeJsonAtomic } from "./config.mjs";
 
 // ---------- pricing ----------
@@ -230,6 +231,7 @@ function emptySlice() {
     // record has not been scanned yet (hooks fire between call and output).
     pendingSaverCalls: {},
     saverCalls: 0,
+    codeModeCalls: 0,
     saverCallsByKind: {},
     equivalentNativeToolCalls: 0,
     savings: emptySavings(),
@@ -244,6 +246,7 @@ function emptySessionState() {
     usage: emptyUsage(),
     prevUsage: emptyUsage(),
     totalSaverCalls: 0,
+    codeModeCalls: 0,
     saverCallsByKind: {},
     equivalentNativeToolCalls: 0,
     accumulatedSavings: emptySavings(),
@@ -298,6 +301,7 @@ function rollup(state) {
   const savings = emptySavings();
   const daily = {};
   let saverCalls = 0;
+  let codeModeCalls = 0;
   const byKind = {};
   let equiv = 0;
   let model = state.parent.model;
@@ -305,6 +309,7 @@ function rollup(state) {
     addUsageInto(usage, slice.usage);
     addSavingsInto(savings, slice.savings);
     saverCalls += slice.saverCalls;
+    codeModeCalls += slice.codeModeCalls ?? 0;
     addCountsInto(byKind, slice.saverCallsByKind);
     equiv += slice.equivalentNativeToolCalls;
     for (const [date, entry] of Object.entries(slice.dailySavings)) {
@@ -319,6 +324,7 @@ function rollup(state) {
   state.accumulatedSavings = savings;
   state.dailySavings = daily;
   state.totalSaverCalls = saverCalls;
+  state.codeModeCalls = codeModeCalls;
   state.saverCallsByKind = byKind;
   state.equivalentNativeToolCalls = equiv;
   state.model = model;
@@ -371,6 +377,8 @@ function emptyScan() {
     usage: emptyUsage(),
     usageByModel: Object.create(null),
     saverCalls: 0,
+    codeModeCalls: 0,
+    codeModeEquivalent: 0,
     saverCallsByKind: {},
     equivalentNativeToolCalls: 0,
     model: undefined,
@@ -474,7 +482,7 @@ export function scanTranscriptDelta(path, fromOffset, highWater, pendingSaver = 
           const pending = pendingSaver.get(block.tool_use_id);
           if (pending != null) {
             pendingSaver.delete(block.tool_use_id);
-            if (block.is_error !== true) creditSaverCall(scan, pending);
+            if (block.is_error !== true) creditSaverCall(scan, pending, isCodeModeCall(block.tool_use_id));
           }
         }
       }
@@ -513,7 +521,9 @@ export function scanTranscriptDelta(path, fromOffset, highWater, pendingSaver = 
         }
       }
     }
-    if (message.stop_reason == null) continue;
+    // Claude logs internal operations as virtual assistant messages. Keep
+    // their tools above, but preserve the last real model, context and usage.
+    if (model === "<synthetic>" || message.stop_reason == null) continue;
     let alreadyCounted = false;
     if (requestId != null) {
       if (scan.maxSeenRequestId != null && requestId <= scan.maxSeenRequestId) {
@@ -758,12 +768,16 @@ export function scanCodexTranscriptDelta(path, fromOffset, highWater, pendingSav
 }
 
 // Pending entries persisted before per-kind tracking are bare weights.
-function creditSaverCall(scan, pending) {
+function creditSaverCall(scan, pending, fromCodeMode = false) {
   const equiv = typeof pending === "number" ? pending : pending.equiv;
   const kind = typeof pending === "number" ? "other" : pending.kind;
   scan.saverCalls++;
   scan.saverCallsByKind[kind] = (scan.saverCallsByKind[kind] ?? 0) + 1;
   scan.equivalentNativeToolCalls += equiv;
+  if (fromCodeMode) {
+    scan.codeModeCalls++;
+    scan.codeModeEquivalent += equiv;
+  }
 }
 
 // ---------- session update ----------
@@ -780,8 +794,15 @@ function mergeScanIntoSlice(slice, scanResult) {
     slice.saverCalls += scan.saverCalls;
     addCountsInto(slice.saverCallsByKind, scan.saverCallsByKind);
     slice.equivalentNativeToolCalls += scan.equivalentNativeToolCalls;
-    slice.pendingEquivalentSum += scan.equivalentNativeToolCalls;
-    slice.pendingCallCount += scan.saverCalls;
+    // Code Mode can run the equivalent native operations in the same REPL
+    // turn. Count successes, but only estimate avoided turns for direct calls.
+    if (scan.codeModeCalls > 0) {
+      slice.codeModeCalls += scan.codeModeCalls;
+      const daily = (slice.dailySavings[todayKey()] ??= emptyDailyEntry());
+      daily.toolCallCount += scan.codeModeCalls;
+    }
+    slice.pendingEquivalentSum += scan.equivalentNativeToolCalls - scan.codeModeEquivalent;
+    slice.pendingCallCount += scan.saverCalls - scan.codeModeCalls;
   }
   if (slice.pendingCallCount > 0 && slice.usage.turnCount > 0) {
     recordCallSavings(slice, slice.pendingEquivalentSum, slice.pendingCallCount, slice.model);
@@ -904,6 +925,7 @@ export function sessionStatsSummary(state) {
     ...s,
     timeSavedInMs: s.callsSaved * TIME_SAVED_PER_CALL_MS,
     totalSaverCalls: state.totalSaverCalls ?? 0,
+    codeModeCalls: state.codeModeCalls ?? 0,
     saverCallsByKind: state.saverCallsByKind ?? {},
     equivalentNativeToolCalls: state.equivalentNativeToolCalls ?? 0,
     codeEditLines: state.codeEditLines,
