@@ -4,11 +4,11 @@
 // Claude only; on Codex the boolean is saved but nothing else happens).
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { loadSettings, saveSettings } from "../lib/config.mjs";
+import { loadSettings, saveSettings, writeFileAtomic } from "../lib/config.mjs";
 import { loadSqlPolicy } from "../lib/sql-policy.mjs";
 import { registerStatusLine, unregisterStatusLine, registerDefaultAgent, unregisterDefaultAgent, registerSpinnerVerbs, unregisterSpinnerVerbs } from "../lib/claude-settings.mjs";
 import { getHost } from "../host/index.mjs";
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -36,11 +36,7 @@ function readHostSettings() {
 }
 
 function writeHostSettings(value) {
-  const file = hostSettingsPath();
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = file + ".tmp-" + process.pid;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
-  renameSync(tmp, file);
+  writeFileAtomic(hostSettingsPath(), JSON.stringify(value, null, 2) + "\n");
 }
 
 function setSqlPolicy(value) {
