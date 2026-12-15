@@ -50,14 +50,14 @@ The review selects up to 7 lenses. On Codex it respects the concurrency limit re
 
 ### Agents (Claude Code only)
 
-- `tokensaver:code` — the workhorse coding agent wired to the three tools.
+- `tokensaver:code` — the workhorse coding agent wired to the three tools. Its built-in Read/Edit/Write/Grep/Glob are disabled in favor of `Search`/`Edit`. Opt in to running every session as this agent with `tokensaver settings --set defaultAgent true`.
 - `tokensaver:explore` — Haiku-powered read-only lookups (Search only, ≤5 calls, compact `Defs`/`Refs`/`Callers` output).
 - `tokensaver:recall` — finds past answers in your session history via the recall CLI.
 
 ### Hooks
 
-- `SessionStart` — primes session state; on Claude Code, registers the status line.
-- `UserPromptSubmit` — updates savings accounting; on Claude Code, derives the session title.
+- `SessionStart` — primes session state; on Claude Code, registers the status line, plus the default agent and spinner verbs when you opt in (`defaultAgent`, `spinnerVerbs`).
+- `UserPromptSubmit` — updates savings accounting; on Claude Code, derives the session title when `autoSessionTitle` is on (opt-in).
 - `PreToolUse`, `Stop`, `SubagentStop` — incremental savings accounting from the transcript (subagent usage merged per agent).
 - `PreCompact` / `PostCompact` — arm and inject the post-compaction digest (see below).
 - `PreToolUse` also suggests `Search`/`Edit`/`Sql` for equivalent shell operations. On Windows Codex, PowerShell file operations and `apply_patch` receive the corresponding MCP hints. Outside auto mode the hook fills in a missing `cwd` and redirects Claude's built-in Explore agent to `tokensaver:explore`. In auto mode the MCP server resolves a missing `cwd`.
@@ -208,6 +208,8 @@ claude plugin marketplace update tokensaver-marketplace && claude plugin update 
 # Codex:
 codex plugin marketplace upgrade tokensaver-marketplace && codex plugin add tokensaver@tokensaver-marketplace
 ```
+
+The default agent (`tokensaver:code`), automatic session titles and spinner verbs are opt-in. Updating from 1.0.13 or earlier, the next session start puts back the agent and spinner verbs you had before tokenSaver set them. To keep them on: `tokensaver settings --set defaultAgent true` (likewise `autoSessionTitle`, `spinnerVerbs`).
 
 For Windows PowerShell, update Codex with:
 

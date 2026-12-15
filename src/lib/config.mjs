@@ -1,7 +1,7 @@
 // tokenSaver configuration: data dir, settings, per-project feature flags.
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync, rmdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync, rmdirSync, realpathSync, readlinkSync } from "node:fs";
 import { getHost } from "../host/index.mjs";
 
 const HOME_ENV = "TOKENSAVER_HOME";
@@ -24,10 +24,12 @@ const DEFAULT_SETTINGS = {
   statusLineLifetime: true,
   statusLineTips: true,
   statusLineContextWarning: true,
-  spinnerVerbs: true,
-  defaultAgent: true,
+  // Opt-in: these change Claude Code beyond tokenSaver's own tools (the main
+  // agent and its tool set, session titles, the spinner).
+  spinnerVerbs: false,
+  defaultAgent: false,
   postCompactionDigest: true,
-  autoSessionTitle: true,
+  autoSessionTitle: false,
   syntaxValidation: true,
   updateCheck: true,
 };
@@ -78,11 +80,34 @@ function readJsonSafe(path) {
   }
 }
 
+// The file a write to `path` should replace. Renaming over a symlink would
+// replace the link itself with a regular file (and silently detach a settings
+// file shared through a dotfiles repo or between config dirs), so follow it.
+function writeTarget(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    // Missing file: write it in place. A dangling link: create its target.
+    try {
+      return resolve(dirname(path), readlinkSync(path));
+    } catch {
+      return path;
+    }
+  }
+}
+
+// Atomic replace (temp file + rename in the target's own directory) that keeps
+// symlinks in place.
+export function writeFileAtomic(path, text) {
+  const target = writeTarget(path);
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = target + ".tmp-" + process.pid;
+  writeFileSync(tmp, text);
+  renameSync(tmp, target);
+}
+
 export function writeJsonAtomic(path, value) {
-  mkdirSync(resolve(path, ".."), { recursive: true });
-  const tmp = path + ".tmp-" + process.pid;
-  writeFileSync(tmp, JSON.stringify(value, null, 2));
-  renameSync(tmp, path);
+  writeFileAtomic(path, JSON.stringify(value, null, 2));
 }
 
 export function loadSettings() {

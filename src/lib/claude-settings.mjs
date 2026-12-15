@@ -1,9 +1,9 @@
 // Registration of the tokenSaver status-line command inside Claude Code's
 // own settings file (~/.claude/settings.json or $CLAUDE_CONFIG_DIR/settings.json).
-import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
 import { homedir } from "node:os";
-import { loadSettings, saveSettings } from "./config.mjs";
+import { loadSettings, saveSettings, writeFileAtomic } from "./config.mjs";
 
 export function claudeConfigDir() {
   return process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
@@ -26,11 +26,7 @@ function readSettings() {
 }
 
 function writeSettings(value) {
-  const file = settingsPath();
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = file + ".tmp-" + process.pid;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
-  renameSync(tmp, file);
+  writeFileAtomic(settingsPath(), JSON.stringify(value, null, 2) + "\n");
 }
 
 export function statusLineCommand(pluginRoot) {

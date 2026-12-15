@@ -26,14 +26,17 @@ if (!dependenciesPresent()) {
   var npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   process.stderr.write('tokensaver: installing dependencies (first run, one time only)...\n');
   // Windows: npm is a .cmd shim — spawning it without a shell is EINVAL on Node ≥ 20.12.
-  var res = cp.spawnSync(npm, ['install', '--omit=dev', '--no-audit', '--no-fund'], {
+  // --no-bin-links: no node_modules/.bin symlinks. Codex refuses to run a
+  // plugin's hooks when the plugin tree contains a symlink ("unsupported
+  // plugin entry type"), and nothing here uses the package binaries.
+  var res = cp.spawnSync(npm, ['install', '--omit=dev', '--no-audit', '--no-fund', '--no-bin-links'], {
     cwd: root,
     stdio: ['ignore', 'ignore', 'inherit'],
     shell: process.platform === 'win32',
   });
   try { lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8')); } catch (e) {}
   if (res.status !== 0 || !dependenciesPresent()) {
-    process.stderr.write('tokensaver: dependency install failed — run `npm install --omit=dev` inside ' + root + '\n');
+    process.stderr.write('tokensaver: dependency install failed — run `npm install --omit=dev --no-bin-links` inside ' + root + '\n');
     process.exit(1);
   }
 }

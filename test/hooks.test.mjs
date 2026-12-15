@@ -1,17 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync, rmSync } from "node:fs";
+import { writeFileSync, rmSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOK = join(HERE, "..", "scripts", "session-hook.cjs");
 
-function runHook(payload) {
+function runHook(payload, env = process.env) {
   const r = spawnSync(process.execPath, ["--no-warnings=ExperimentalWarning", HOOK], {
     input: JSON.stringify(payload),
     encoding: "utf8",
+    env,
   });
   assert.equal(r.status, 0, `hook exit ${r.status} stderr: ${r.stderr}`);
   const out = r.stdout.trim();
@@ -154,19 +156,36 @@ function withTranscript() {
   return TP;
 }
 
-test("UserPromptSubmit: derives short session title", () => {
+// Session titles are opt-in: a plugin home with autoSessionTitle switched on.
+function titleEnv() {
+  const home = mkdtempSync(join(tmpdir(), "ts-title-"));
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ autoSessionTitle: true }));
+  return { ...process.env, TOKENSAVER_HOME: home };
+}
+
+test("UserPromptSubmit: no session title unless autoSessionTitle is on", () => {
   const out = runHook({ ...base, hook_event_name: "UserPromptSubmit", transcript_path: withTranscript(), prompt: "please fix the login bug in the auth module" });
+  assert.equal(out?.hookSpecificOutput?.sessionTitle, undefined);
+  rmSync(TP, { force: true });
+});
+
+test("UserPromptSubmit: derives short session title", () => {
+  const env = titleEnv();
+  const out = runHook({ ...base, hook_event_name: "UserPromptSubmit", transcript_path: withTranscript(), prompt: "please fix the login bug in the auth module" }, env);
   assert.equal(out.hookSpecificOutput.sessionTitle, "Fix the login bug");
   rmSync(TP, { force: true });
+  rmSync(env.TOKENSAVER_HOME, { recursive: true, force: true });
 });
 
 test("UserPromptSubmit: scrubs secrets and paths from title", () => {
   const tp = withTranscript();
-  const out = runHook({ ...base, hook_event_name: "UserPromptSubmit", transcript_path: tp, prompt: "check C:\\very\\long\\path\\to\\the\\config\\file\\settings.json api_key=ghp_abcdefghijklmnop1234 now" });
+  const env = titleEnv();
+  const out = runHook({ ...base, hook_event_name: "UserPromptSubmit", transcript_path: tp, prompt: "check C:\\very\\long\\path\\to\\the\\config\\file\\settings.json api_key=ghp_abcdefghijklmnop1234 now" }, env);
   const title = out.hookSpecificOutput.sessionTitle;
   assert.ok(!title.includes("ghp_"), title);
   assert.ok(title.length <= 41, title);
   rmSync(TP, { force: true });
+  rmSync(env.TOKENSAVER_HOME, { recursive: true, force: true });
 });
 
 test("UserPromptSubmit: slash/bang/stopword prompts → silent", () => {

@@ -20,7 +20,7 @@ Run `--show` for the full list. Main keys:
 - `statusLine` — the two-line status line, **Claude only** (`statusLineSession`, `statusLineLifetime`, `statusLineTips` toggle its parts; `statusLineContextWarning` adds a warning once the last turn's context reaches 200K tokens — a cost heuristic, since every turn re-reads the context; compact at a natural breakpoint, not mid-task); saved but inert on Codex
 - `postCompactionDigest` — recovered-turns digest after compaction
 - `syntaxValidation` — tree-sitter/`node --check` advisory on Edit
-- `autoSessionTitle`, `spinnerVerbs`, `defaultAgent` — **Claude only**; saved but inert on Codex
+- `autoSessionTitle`, `spinnerVerbs`, `defaultAgent` — **Claude only**, off by default (opt-in); saved but inert on Codex. `defaultAgent` makes every session run as `tokensaver:code`, whose built-in Read/Edit/Write/Grep/Glob are disabled
 - `updateCheck` — daily update notification
 - `sqlLocalEnvFile` — path of a dotenv file with `MYSQL_USER` (default `root`) and `MYSQL_PASSWORD`, used by `Sql` for passwordless `mysql://` URLs on localhost. A string, so set it by editing `<plugin home>/settings.json`: the CLI accepts booleans only
 - `sql` — JSON policy in the host settings file under `tokensaver.sql`; Claude uses its shared settings, Codex uses `<plugin home>/host-settings.json`
