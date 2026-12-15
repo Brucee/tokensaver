@@ -62,6 +62,10 @@ export const capabilities = {
   sessionTitle: false,     // sessionTitle is a Claude-only hook output field
   postCompactDigest: true, // "compacted".replacement_history = preserved items
   router: false,           // Codex has native model_provider — pointless
+  // codex-cli 0.177 rejects a PreToolUse updatedInput that comes without permissionDecision "allow" ("Hook
+  // failed") and we never approve on the user's behalf, so on Codex the input is left as is: the MCP server
+  // resolves cwd itself, as it already does in Claude's auto mode.
+  rewriteToolInput: false,
 };
 
 export default { name, homeDir, legacyHome, normalizeHookInput, hostSettingsFile, toolNames, capabilities };
