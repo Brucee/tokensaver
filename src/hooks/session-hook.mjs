@@ -178,7 +178,9 @@ function handlePreToolUse(input) {
   // Auto mode's server-side classifier voids the verdict of every call in a
   // response once one of them is rewritten ("gave no verdict"), so in auto
   // mode we never return updatedInput: the MCP server resolves cwd itself.
-  const canRewrite = input.permission_mode !== "auto";
+  // Hosts that only accept a rewrite together with an approval (Codex) never
+  // get one either.
+  const canRewrite = input.permission_mode !== "auto" && HOST.capabilities.rewriteToolInput !== false;
 
   // Our own MCP tools get the session cwd injected when the model omits it.
   const tools = ownTools();
