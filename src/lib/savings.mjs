@@ -172,6 +172,11 @@ export function equivalentCallsFor(name, input) {
     let total = 0;
     for (const query of batch) {
       const options = { ...shared, ...query };
+      // Several ranges of one file can be served by one native read.
+      if (Array.isArray(options.file_glob_patterns)) {
+        options.file_glob_patterns = [...new Set(options.file_glob_patterns.map(path =>
+          typeof path === "string" ? path.replace(/#\d+(?:-\d+)?$/, "") : path))].sort();
+      }
       const signature = JSON.stringify(Object.entries(options).sort(([a],[b]) => a.localeCompare(b)));
       if (seen.has(signature)) continue;
       seen.add(signature);

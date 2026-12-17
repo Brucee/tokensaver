@@ -27,15 +27,16 @@ export async function runOutput({ output, exit_code, kind = "auto", cwd, max_tok
   if (loadSettings().enabled === false) return mcpError("tokenSaver disabled.", "TOKENSAVER_DISABLED");
   if (typeof output !== "string" || !Number.isInteger(max_tokens) || max_tokens < 64 || max_tokens > 150000)
     return mcpError("Provide output and max_tokens between 64 and 150000.", "RUN_BAD_ARGS");
-  if (kind === "auto" || kind === "api") {
-    const api = apiPreview(output, kind === "api");
-    if (api) return finish((exit_code == null ? "" : "exit " + exit_code + "\n") + api);
-  }
-  const rows = stripVTControlCharacters(output).split(/\r?\n/).map((line) => line.split("\r").at(-1));
+  const header = [];
+  if (exit_code != null) header.push("exit " + exit_code);
+  if (compare && context.anonymous) header.push("comparison unavailable: no session");
+  const json = kind === "auto" || kind === "api" ? apiPreview(output, kind === "api", kind === "auto") : null;
+  if (typeof json === "string") return finish([...header, json].join("\n"));
+  const rows = json ? json.map(stripVTControlCharacters) : stripVTControlCharacters(output).split(/\r?\n/).map((line) => line.split("\r").at(-1));
   const git = compare ? null : gitPreview(rows, kind);
   if (git) {
     const diff = git[0] === "[diff preview, context omitted]";
-    if (exit_code != null) git.unshift("exit " + exit_code);
+    git.unshift(...header);
     const full = git.join("\n");
     const text = diff ? await balanceDiff(git, max_tokens) : full;
     return finish(text, undefined, text !== full);
@@ -45,7 +46,8 @@ export async function runOutput({ output, exit_code, kind = "auto", cwd, max_tok
   for (let i = 0; i < rows.length; i++) {
     const line = rows[i].trimEnd();
     if (!line) continue;
-    if (summary.test(line) && !problem.test(line.replace(/^(?:# |ℹ )?(?:fail|failed) \d+$/, ""))) {
+    if ((json && /^(?:Tests|ESLint|npm audit):/.test(line)) ||
+        (summary.test(line) && !problem.test(line.replace(/^(?:# |ℹ )?(?:fail|failed) \d+$/, "")))) {
       totals.push(line);
       continue;
     }
@@ -70,14 +72,14 @@ export async function runOutput({ output, exit_code, kind = "auto", cwd, max_tok
     (error ? important : regular).push(item);
   }
   if (profile?.adaptive && important.length) max_tokens = 1800;
-  const header = [];
-  if (exit_code != null) header.push("exit " + exit_code);
   if (hidden) header.push(hidden + " routine lines omitted");
   const show = (x) => x.key + (x.n > 1 ? " [×" + x.n + "]" : "");
   let delta;
-  if (compare) {
+  if (compare && !context.anonymous) {
     const { testDelta } = await import("../lib/test-delta.mjs");
-    delta = testDelta({ cwd, compare, scope: [context.cli ? "cli" : "mcp", context.contextId],
+    const session = hostSessionId(context.sessionId);
+    const scope = context.cli ? ["cli", session ?? process.ppid] : ["mcp", session, context.contextId];
+    delta = testDelta({ cwd, compare, scope,
       important, regular, show });
     if (delta?.summary) header.push(delta.summary);
   }

@@ -136,7 +136,7 @@ export async function trackedCall(name, run, args, context) {
   };
   let before, clipped;
   const measure = (raw, limited) => { before = raw; clipped = limited; };
-  const result = await run(args, { ...context, contextId, onVerified, prepareLines, measure,
+  const result = await run(args, { ...context, sessionId, contextId, anonymous: !sessionId && !context.contextId, onVerified, prepareLines, measure,
     onBatchFold: n => { stats.foldedLines += n; },
     previousLimits: prior?.limits ?? 0 });
   if (result.isError) return result;

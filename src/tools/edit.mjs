@@ -11,7 +11,7 @@ import {
   parseLineRangeSuffix, parseCellSuffix, isIpynbPath,
 } from "../lib/elision.mjs";
 import { mcpError } from "../lib/errors.mjs";
-import { checkSyntax, isCheckable } from "../lib/syntax.mjs";
+import { checkSyntax, isCheckable, newProblems } from "../lib/syntax.mjs";
 import { createHash } from "node:crypto";
 import { featureEnabled, loadSettings } from "../lib/config.mjs";
 
@@ -255,15 +255,18 @@ async function verifyWrites(writes, cwd, texts, onVerified) {
   for (const [file, expected] of writes) {
     try {
       const actual = readFileSync(file);
-      if (digest(actual) !== expected) throw Error("final bytes differ from the requested write");
+      if (digest(actual) !== expected.hash) throw Error("final bytes differ from the requested write");
       let detail = "bytes";
       if (file.endsWith(".ipynb")) {
         JSON.parse(actual.toString("utf8"));
         detail += " + notebook JSON";
       } else if (isCheckable(file) && featureEnabled("syntaxValidation", cwd)) {
-        const problems = await checkSyntax(file, actual.toString("utf8"), { strict: true });
-        if (problems.length) throw Error("syntax: " + problems.slice(0, 3).map((p) => "#" + p.line + " " + p.message).join(", "));
-        detail += " + syntax";
+        const current = actual.toString("utf8");
+        const problems = await checkSyntax(file, current, { strict: true });
+        const fresh = await newProblems(file, expected.original, current, problems);
+        const describe = list => list.slice(0, 3).map(p => "#" + p.line + " " + p.message).join(", ");
+        if (fresh.length) throw Error("syntax: " + describe(fresh));
+        detail += problems.length ? " + pre-existing syntax issue(s) remain: " + describe(problems) : " + syntax";
       }
       texts.push("Verified " + file + " (" + detail + ")");
       onVerified?.(file, actual.toString("utf8"));
@@ -534,7 +537,10 @@ async function applyFileEdits(rawPath, edits, cwd, advice, writes, verifying) {
   if (anyApplied) {
     mkdirSync(dirname(absPath), { recursive: true });
     writeFileRetry(absPath, content);
-    writes?.set(absPath, digest(content));
+    writes?.set(absPath, {
+      hash: digest(content),
+      original: writes.has(absPath) ? writes.get(absPath).original : verifying && isCheckable(absPath) ? original : undefined,
+    });
   }
 
   const fileLabel = applied.length === 0
@@ -799,7 +805,7 @@ async function applyNotebookEdits(rawPath, pathPart, absPath, edits, cellTarget,
     mkdirSync(dirname(absPath), { recursive: true });
     const serialized = JSON.stringify(nb, null, 1) + "\n";
     writeFileRetry(absPath, serialized);
-    writes?.set(absPath, digest(serialized));
+    writes?.set(absPath, { hash: digest(serialized) });
   }
   const labels = applied.map((a) => a.label).join("; ");
   let text = applied.length ? `${pathPart} (${labels})` : "";

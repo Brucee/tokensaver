@@ -9,13 +9,13 @@
 // with `recall --id <session>:<turnUuid>`.
 //
 // Marker lifecycle: the PreCompact hook writes {pendingSinceMs} under
-// <home>/post-compaction-digest/<sessionId>.json; the digest is only built
-// when a fresh marker exists (TTL 15min) and the marker is always cleared.
+// <home>/post-compaction-digest/<sessionId>.json. A confirmed compact
+// restart also allows recovery when PreCompact was missed.
 import path from "node:path";
 import readline from "node:readline";
 import { createReadStream } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { MARKER_TTL_MS, clearPendingCompaction, readPendingCompaction } from "./compaction-markers.mjs";
+import { claimBoundary, MARKER_TTL_MS, clearPendingCompaction, readPendingCompaction } from "./compaction-markers.mjs";
 export { markPendingCompaction, clearPendingCompaction, sweepStaleCompactionMarkers } from "./compaction-markers.mjs";
 import { tokenize, buildBm25Index, bm25fScore } from "../cli/recall.mjs";
 
@@ -166,7 +166,7 @@ async function analyzeTranscript(transcriptPath) {
   const failedIds = new Set();
   let order = 0;
   let prevBoundary = -1;
-  let lastBoundary = -1;
+  let lastBoundary = -1, boundary;
   let preservedAt = -1;
   let preserved;
   let summary = "";
@@ -177,6 +177,7 @@ async function analyzeTranscript(transcriptPath) {
     if (isCompactBoundary(e)) {
       prevBoundary = lastBoundary;
       lastBoundary = order;
+      boundary = [order, e.uuid, e.timestamp];
       const uuids = e.compactMetadata?.preservedMessages?.allUuids;
       if (uuids != null) {
         preservedAt = order;
@@ -228,7 +229,7 @@ async function analyzeTranscript(transcriptPath) {
     }
   }
   return {
-    droppedTurns: dropped,
+    boundary, droppedTurns: dropped,
     retainedTokens,
     directionQuery: directionFromSummary(summary) || lastRetainedLine || summary,
     boundaryFound: true,
@@ -359,7 +360,7 @@ async function analyzeCodexTranscript(transcriptPath) {
   const entries = [];
   let order = 0;
   let prevBoundary = -1;
-  let lastBoundary = -1;
+  let lastBoundary = -1, boundary;
   let preservedAt = -1;
   let preserved;
   let directionText = "";
@@ -369,6 +370,7 @@ async function analyzeCodexTranscript(transcriptPath) {
     if (e.type === "compacted") {
       prevBoundary = lastBoundary;
       lastBoundary = order;
+      boundary = [order, e.uuid, e.timestamp];
       const hist = e.payload?.replacement_history;
       if (Array.isArray(hist)) {
         preservedAt = order;
@@ -412,7 +414,7 @@ async function analyzeCodexTranscript(transcriptPath) {
     }
   }
   return {
-    droppedTurns: dropped,
+    boundary, droppedTurns: dropped,
     retainedTokens,
     directionQuery: directionText,
     boundaryFound: true,
@@ -420,20 +422,18 @@ async function analyzeCodexTranscript(transcriptPath) {
   };
 }
 
-export async function buildPostCompactionDigest(sessionId, transcriptPath, hostName) {
+export async function buildPostCompactionDigest(sessionId, transcriptPath, hostName, { compactRestart = false } = {}) {
   const marker = readPendingCompaction(sessionId);
-  if (marker == null) {
+  if (!marker || Date.now() - marker.pendingSinceMs > MARKER_TTL_MS) {
     clearPendingCompaction(sessionId);
-    return undefined;
-  }
-  if (Date.now() - marker.pendingSinceMs > MARKER_TTL_MS) {
-    clearPendingCompaction(sessionId);
-    return undefined;
+    if (!compactRestart) return undefined;
   }
   const analyze = hostName === "codex" ? analyzeCodexTranscript : analyzeTranscript;
   const analysis = await analyze(transcriptPath);
   if (!analysis.boundaryFound) return undefined; // keep marker — boundary may not be flushed yet
   clearPendingCompaction(sessionId);
   if (!analysis.preservedFound || analysis.droppedTurns.length === 0) return undefined;
-  return formatDigest(sessionId, rankDroppedTurns(analysis), hostName);
+  const digest = formatDigest(sessionId, rankDroppedTurns(analysis), hostName);
+  if (digest && compactRestart && !claimBoundary(sessionId, hostName, analysis.boundary)) return undefined;
+  return digest;
 }

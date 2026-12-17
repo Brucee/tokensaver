@@ -108,12 +108,11 @@ function render({raw, value: input}) {
 
   let contextWarning = "";
   const done = (text) => {
-    process.stdout.write(previousStatusLineOutput() + text + contextWarning);
-    process.exit(0);
+    process.stdout.write(previousStatusLineOutput() + text + contextWarning, () => process.exit(0));
   };
 
   if (sessionId == null) {
-    done(sessionSegment({ costSavedInUsd: 0, tokensSaved: 0, timeSavedInMs: 0, callsSaved: 0 }));
+    return done(sessionSegment({ costSavedInUsd: 0, tokensSaved: 0, timeSavedInMs: 0, callsSaved: 0 }));
   }
 
   const state = loadSessionState(sessionId);
@@ -135,23 +134,23 @@ function render({raw, value: input}) {
     const slot = Math.floor(nowMs / (ROTATE_SECONDS * 1000));
     const picked = segments[slot % segments.length];
     // Advance the tip once per full rotation so every tip gets its turn.
-    if (picked === "tip") done(tipSegment(Math.floor(slot / segments.length)));
+    if (picked === "tip") return done(tipSegment(Math.floor(slot / segments.length)));
     if (picked === "lifetime") {
       const lt = lifetimeStats({ includeLastUpdatedAt: false });
-      if (lt.costSavedInUsd > 0 || lt.compression.compared) done(lifetimeSegment(lt));
+      if (lt.costSavedInUsd > 0 || lt.compression.compared) return done(lifetimeSegment(lt));
     }
     // "savings" and unrenderable picks fall through to the session segment.
   }
 
   // Nothing saved yet in this session: a tip beats a row of zeros.
   if (stats.totalSaverCalls === 0 && !stats.compression.compared && settings.statusLineTips) {
-    done(tipSegment(state.usage.turnCount));
+    return done(tipSegment(state.usage.turnCount));
   }
 
   if (settings.statusLineSession) {
-    done(sessionSegment(stats));
+    return done(sessionSegment(stats));
   }
-  done(`${DIM}${EMOJI} TOKENSAVER${RESET}  `);
+  return done(`${DIM}${EMOJI} TOKENSAVER${RESET}  `);
 }
 
 readHookEnvelope().then(render).catch(() => process.exit(0));

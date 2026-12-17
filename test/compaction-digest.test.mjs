@@ -75,8 +75,8 @@ test("Claude delivers the digest on compact restart, not in PostCompact output",
   const script = fileURLToPath(new URL("../scripts/session-hook.cjs", import.meta.url));
   const home = process.env.TOKENSAVER_HOME;
   writeFileSync(join(home, "settings.json"), JSON.stringify({ updateCheck: false, postCompactionDigest: true }));
-  function hook(event) {
-    const input = JSON.stringify({ hook_event_name: event, session_id: SID, cwd: dir,
+  function hook(event, session_id = SID) {
+    const input = JSON.stringify({ hook_event_name: event, session_id, cwd: dir,
       transcript_path: transcript, ...(event === "SessionStart" ? { source: "compact" } : { trigger: "manual" }) });
     const result = spawnSync(process.execPath, [script], { input, cwd: dir, encoding: "utf8",
       env: { ...process.env, TOKENSAVER_HOST: "claude", CLAUDE_CONFIG_DIR: join(dir, "claude") } });
@@ -90,6 +90,8 @@ test("Claude delivers the digest on compact restart, not in PostCompact output",
   assert.equal(out.hookEventName, "SessionStart");
   assert.match(out.additionalContext, /Bash: npm test -- checkout/);
   assert.equal(hook("SessionStart"), "");
+  assert.match(hook("SessionStart","missed-pre"), /Bash: npm test -- checkout/);
+  assert.equal(hook("SessionStart","missed-pre"), "");
 });
 
 test("category boost: error turn outranks identical plain turn", () => {

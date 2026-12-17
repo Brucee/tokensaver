@@ -40,6 +40,7 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_LINE = 1000;
 const DEFAULT_LINES_PER_FILE = 500;
+const BROAD_MATCH_THRESHOLD = 12;
 const TRUNC_NOTE_LINE_LIMIT = 50;
 
 const CAP_ENV = "TOKENSAVER_MAX_MCP_OUTPUT_TOKENS";
@@ -637,11 +638,13 @@ async function search(args, context = {}) {
   let files = [...fileEntries.values()];
   files.sort((a, b) => a.absPath.localeCompare(b.absPath));
   // Leave space for later files in broad searches. Explicit limits take priority.
-  const adapt = compact && regex && isTextMode && files.length >= 12 &&
+  const adapt = compact && regex && isTextMode && files.length >= BROAD_MATCH_THRESHOLD &&
     args.lines_per_file == null && args.file_limit == null;
-  const hitLimit = adapt
-    ? Math.max(8, Math.min(60, Math.floor(envCap() * CONTENT_BUDGET_FRACTION / Math.min(files.length, 30) / 80)))
-    : linesPerFile;
+  // Until twelve files actually match, keep both renderings. Count only the
+  // compact one against the scan budget so early hits cannot starve later ones.
+  const shortLimit = Math.max(8, Math.min(60, Math.floor(envCap() * CONTENT_BUDGET_FRACTION / (2 * BROAD_MATCH_THRESHOLD) / 80)));
+  const expanded = new Map();
+  let hitFiles = 0;
   let completeRead = true;
   const fold = args.deduplicate && compact && !filtering && !args.summary ? blockFolder() : null;
 
@@ -740,7 +743,7 @@ async function search(args, context = {}) {
     if (!filtering) {
       // Read mode: whole file or #line-range slices.
       if (!args.summary && lines.some((line, i) => line.length + String(i + 1).length + 1 > maxLineLength)) completeRead = false;
-      let content;
+      let content, outlined = false;
       if (page != null) {
         if (f.ranges.length > 1) return mcpError("Use one range per paged file.", "SEARCH_BAD_ARGS");
         const start = Math.max(1, f.ranges[0]?.startLine ?? 1);
@@ -759,13 +762,14 @@ async function search(args, context = {}) {
         content = renderBlocks(lines, mergeBlocks(ranges), { maxLineLength });
       } else if (args.summary === true) {
         content = (await structuredSummary(ext, text)) ??
-          (await skeletonize(abs, text)) ?? (TSJS_EXT.has(ext) ? summarizeTsFile(text, maxLineLength) : undefined);
+          (await skeletonize(abs, text)) ?? (TSJS_EXT.has(ext) && !(args.autoOutline && lastDocLine === 1) ? summarizeTsFile(text, maxLineLength) : undefined);
+        outlined = content != null && content !== text;
         if (content == null) {
           // A parsed file with nothing to fold is its own skeleton; without a
           // grammar there is no outline, and a summary must not cost a full read.
           const head = canSkeletonize(abs) ? Math.min(lastDocLine, linesPerFile) : Math.min(lastDocLine, linesPerFile, SUMMARY_HEAD_LINES);
           content = lines.slice(0, head).map((l, i) => truncateLine(i + 1 + ":" + l, maxLineLength)).join("\n");
-          if (head < lastDocLine) completeRead = false;
+          if (head < lastDocLine) { completeRead = false; outlined = true; }
           if (head < lastDocLine && !canSkeletonize(abs)) {
             content += `\n[no outline for ${ext || "this file type"}: first ${head} of ${lastDocLine} lines — read a #start-end range for more]`;
           }
@@ -778,7 +782,7 @@ async function search(args, context = {}) {
           content += `\n[+${lastDocLine - capped.length} lines from L${capped.length + 1}]`;
         }
       }
-      if (args.autoOutline) content = "[Adaptive outline, summary:false for full text]\n" + content;
+      if (args.autoOutline && outlined) content = "[Adaptive outline, summary:false for full text]\n" + content;
       entry.content = fold ? fold(displayPath(cwd, abs), content) : content;
       if (importers) {
         const by = importers.get(normalizePath(abs));
@@ -832,19 +836,30 @@ async function search(args, context = {}) {
       ranged.sort((a, b) => b.score - a.score || a.lineStart - b.lineStart);
       entry.score = ranged[0].score;
     }
-    const shown = ranged.slice(0, rank && args.lines_per_file == null ? 3 : hitLimit);
+    hitFiles++;
+    if (hitFiles === BROAD_MATCH_THRESHOLD) expanded.clear();
+    const renderHits = async shown => {
+      const ranges = shown.map((m) => ({
+        start: Math.max(1, m.lineStart - before),
+        end: Math.min(lines.length, m.lineEnd + after),
+      }));
+      if (!symbol && !rank && compact && args.summary === true) {
+        const headers = await matchHeaders(abs, text, shown);
+        for (const h of headers) ranges.push({ start: h.lineStart, end: h.lineEnd });
+        if (headers.length) ranges.sort((a, b) => a.start - b.start);
+      }
+      return renderBlocks(lines, mergeBlocks(ranges), { maxLineLength, matches: shown });
+    };
+    const limit = adapt ? shortLimit : rank && args.lines_per_file == null ? 3 : linesPerFile;
+    const shown = ranged.slice(0, limit);
     if (rank) shown.sort((a, b) => a.lineStart - b.lineStart);
-    const ranges = shown.map((m) => ({
-      start: Math.max(1, m.lineStart - before),
-      end: Math.min(lines.length, m.lineEnd + after),
-    }));
-    if (!symbol && !rank && compact && args.summary === true) {
-      const headers = await matchHeaders(abs, text, shown);
-      for (const h of headers) ranges.push({ start: h.lineStart, end: h.lineEnd });
-      if (headers.length) ranges.sort((a, b) => a.start - b.start);
-    }
-    let content = renderBlocks(lines, mergeBlocks(ranges), { maxLineLength, matches: shown });
-    if (ranged.length > shown.length || content.includes("[⋯")) completeRead = false;
+    let content = await renderHits(shown);
+    if (adapt && hitFiles < BROAD_MATCH_THRESHOLD && ranged.length > limit) {
+      const full = await renderHits(ranged.slice(0, linesPerFile));
+      const extra = ranged.length > linesPerFile ? "\n[+" + (ranged.length - linesPerFile) + " from L" + ranged[linesPerFile].lineStart + "]" : "";
+      expanded.set(entry, full + extra);
+      if (extra || full.includes("[⋯")) completeRead = false;
+    } else if (ranged.length > shown.length || content.includes("[⋯")) completeRead = false;
     if (rank && ranged.length > shown.length) {
       content += `\n[+${ranged.length - shown.length} lower-ranked declarations]`;
     } else if (ranged.length > shown.length && compact) {
@@ -874,6 +889,8 @@ async function search(args, context = {}) {
     } else entries.push(entry);
   }
 
+  if (adapt && hitFiles >= BROAD_MATCH_THRESHOLD && entries.some(e => e.matchCount > shortLimit)) completeRead = false;
+  for (const [entry, content] of expanded) entry.content = content;
   if (rank) entries.unshift(...ranked);
   // Assemble envelope.
   const parts = [`<cwd path="${xmlEscape(cwd)}" />`];
@@ -1032,7 +1049,7 @@ export const searchSchema = {
       ignore_case: { type: "boolean", description: "Case insensitive search" },
       type: { type: "string", description: 'File type to search, e.g. "ts", "js", "sql", "txt".' },
       file_limit: { type: "integer", exclusiveMinimum: 0 },
-      lines_per_file: { type: "integer", description: "Adaptive for broad regex searches, otherwise 500. 0 removes the per-file cap." },
+      lines_per_file: { type: "integer", description: "Adaptive for compact regex searches with 12+ matching files, otherwise 500. 0 removes the per-file cap." },
       if_modified_since: { type: "string" },
       snapshot: { type: "string", description: "Reads, summaries or searches: auto, new, off or a prior snapshot ID for deltas." },
       max_line_length: { type: "integer", description: "Omitted = 1000, 0 = unlimited." },

@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve, relative, join, extname, posix } from "node:path";
+import { sweepCache } from "./local-cache.mjs";
 import { tokensaverHome, writeJsonAtomic } from "./config.mjs";
 import { normalizePath } from "./paths.mjs";
 import { createGitIgnoreFilter } from "./git-ignore.mjs";
@@ -60,7 +61,9 @@ function validRecord(r) {
 export async function scanProject(cwd, changed = []) {
   const root = resolve(cwd);
   const { walk } = await import("../tools/search.mjs");
-  const cache = join(tokensaverHome(), "project", hash("v2:" + root) + ".json");
+  const dir = join(tokensaverHome(), "project");
+  sweepCache(dir, 30 * 86400000, 64);
+  const cache = join(dir, hash("v2:" + root) + ".json");
   let previous;
   try {
     if (statSync(cache).size < 6000000) previous = new Map(JSON.parse(readFileSync(cache, "utf8")));
@@ -111,10 +114,6 @@ export async function scanProject(cwd, changed = []) {
         record.stamp = stamp;
         record.checked = now;
       }
-      // Test entry points and CLI launchers can load modules indirectly.
-      // Keep those tests in the selection even when no static path exists.
-      if (record.uncertain && !testFile.test(path) && !path.startsWith("scripts/"))
-        reasons.add("dynamic import or parse issue");
       files.set(path, record);
     } catch { reasons.add("unreadable source"); }
   }
@@ -155,6 +154,8 @@ export function affected(project, changed, isTest) {
     let covered = false;
     for (const item of queue) {
       impacted.add(item);
+      if (files.get(item)?.uncertain && !testFile.test(item) && !item.startsWith("scripts/"))
+        reasons.add("dynamic import or parse issue");
       if (isTest(item)) { tests.add(item); covered = true; }
       for (const importer of reverse.get(item) ?? []) queue.add(importer);
     }

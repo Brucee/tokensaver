@@ -1,7 +1,8 @@
 // Output compression is independent of transcript-based round-trip estimates.
 // Persist counters only. A shared MCP server may have no host session ID.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { acquireGuard } from "./local-cache.mjs";
 import { getHost } from "../host/index.mjs";
 import { tokensaverHome, writeJsonAtomic } from "./config.mjs";
 
@@ -51,7 +52,7 @@ export function addMeasurement(counter = counts(), last) {
 
 export function recordMeasurement(last, sessionId) {
   if (!tools.has(last.tool)) return;
-  let lock;
+  let release;
   try {
     const folder = join(directory(), key(sessionId));
     mkdirSync(folder, {recursive:true});
@@ -59,8 +60,8 @@ export function recordMeasurement(last, sessionId) {
     // each other's totals or delaying a tool call on a stale lock.
     let path = join(folder, "totals.json");
     const guard = join(folder, "writing");
-    try { mkdirSync(guard); lock = guard; }
-    catch {
+    release = acquireGuard(guard);
+    if (!release) {
       writer ??= process.getBuiltinModule("node:crypto").randomUUID();
       path = join(folder, writer + ".json");
     }
@@ -68,7 +69,7 @@ export function recordMeasurement(last, sessionId) {
     data[last.tool] = addMeasurement(data[last.tool], last);
     writeJsonAtomic(path, data);
   } catch { /* Optional local statistics must never block a tool. */ }
-  finally { if (lock) try { rmdirSync(lock); } catch {} }
+  finally { release?.(); }
 }
 
 function entries(path) {

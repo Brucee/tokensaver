@@ -1,6 +1,8 @@
 // Session hook dispatcher — handles every registered hook event (see
 // hooks/hooks.json) from a single process, selected by hook_event_name in
 // the stdin JSON envelope. Never throws; exits 0.
+import { rememberClaudeCall, sweepClaudeCalls } from "../lib/claude-call.mjs";
+import { acquireGuard } from "../lib/local-cache.mjs";
 import { readHookInput, writeHookOutput } from "../lib/hookio.mjs";
 import { loadSettings, loadProjectFlags } from "../lib/config.mjs";
 import { updateSessionFromTranscript, loadSessionState, saveSessionState, sessionStatsSummary } from "../lib/savings.mjs";
@@ -9,7 +11,7 @@ import { getHost, bindHost } from "../host/index.mjs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { appendFileSync, readFileSync, writeFileSync, mkdirSync, rmdirSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 // Keep event-specific modules off the common path. Use the same loader as
 // the launcher so a single prompt does not have to initialize both loaders.
@@ -72,7 +74,8 @@ function editBatchingNudge(toolInput, sessionId) {
   const id = process.getBuiltinModule("node:crypto").createHash("sha256").update(HOST.name + "/" + sessionId).digest("hex");
   const path = join(tmpdir(), "tokensaver-edit-state-" + id + ".json");
   const now = Date.now();
-  try { mkdirSync(path + ".lock"); } catch { return; }
+  const release = acquireGuard(path + ".lock");
+  if (!release) return;
   try {
     let state;
     try { state = JSON.parse(readFileSync(path, "utf8")); } catch {}
@@ -82,7 +85,7 @@ function editBatchingNudge(toolInput, sessionId) {
     writeFileSync(path, JSON.stringify({ previous: now, notified: notify ? now : undefined }));
     if (notify) return "Consider batching changes across files in one Edit using edits[].";
   } catch { /* Optional reminder. */ }
-  finally { try { rmdirSync(path + ".lock"); } catch {} }
+  finally { release(); }
 }
 
 function reminderText() {
@@ -169,6 +172,7 @@ function handlePreToolUse(input, settings) {
   // Our own MCP tools get the session cwd injected when the model omits it.
   const tools = ownTools();
   if (tools.re.test(toolName)) {
+    if (HOST.name === "claude") rememberClaudeCall(input.tool_use_id, input.session_id);
     const nudge = !fromRepl && toolName === tools.edit ? editBatchingNudge(toolInput, input.session_id) : undefined;
     if (canRewrite && typeof input.cwd === "string" && input.cwd && !(typeof toolInput.cwd === "string" && toolInput.cwd)) {
       return {
@@ -308,7 +312,7 @@ async function compactContext(input) {
 
   const parts = [];
   // Smart recovery: ranked pointers to turns the compaction dropped.
-  const recovery = await buildPostCompactionDigest(input.session_id, input.transcript_path, HOST.name).catch(() => undefined);
+  const recovery = await buildPostCompactionDigest(input.session_id, input.transcript_path, HOST.name, { compactRestart:true }).catch(() => undefined);
   if (!recovery) return;
   parts.push(recovery);
 
@@ -359,6 +363,7 @@ async function dispatch(rawInput) {
         // Host-settings writes (statusline, spinner verbs, default agent) are
         // Claude-specific until the Codex config surface is mapped.
         if (HOST.capabilities.hostSettings) {
+          sweepClaudeCalls();
           const { registerStatusLine, unregisterStatusLine, registerSpinnerVerbs, unregisterSpinnerVerbs,
             registerDefaultAgent, unregisterDefaultAgent } = await loadHookModule("../lib/claude-settings.mjs");
           if (settings.statusLine) registerStatusLine(PLUGIN_ROOT);

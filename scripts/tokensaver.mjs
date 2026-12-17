@@ -70,7 +70,7 @@ async function cmdSavings(argv) {
   const { lifetimeStats, loadSessionState, sessionStatsSummary } = await import("../src/lib/savings.mjs");
   const i = argv.indexOf("--session");
   const { hostSessionId } = await import("../src/lib/compression.mjs");
-  const sessionId = i < 0 ? process.env.CLAUDE_CODE_SESSION_ID :
+  const sessionId = i < 0 ? hostSessionId() :
     argv[i+1] === "current" ? hostSessionId() : argv[i+1];
   if (i >= 0 && !sessionId) throw Error("Provide a session ID. No current host session was found.");
   if (sessionId) {

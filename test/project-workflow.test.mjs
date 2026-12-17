@@ -77,6 +77,40 @@ test("dynamic imports, orphan changes and unsupported languages fall back to the
   assert.equal(affected(p,["one.js"]).full,false);
   for(const paths of [[],["app.py"],["one.js","other.js"]]) assert.equal(affected(p, paths).full,true);
 });
+test("an unrelated dynamic loader keeps its own tests in the selection without forcing all tests", async t => {
+  const {cwd,write} = fixture(t);
+  write("load.js","export const load = name => import(name);");
+  write("load.test.js","require('./load.js')");
+  write("math.js","export const pi = 3;");
+  write("math.test.js","require('./math.js')");
+  write("extra.test.js","export const extra = 1;");
+  const plan = affected(await scanProject(cwd),["math.js"]);
+  assert.equal(plan.full,false);
+  assert.deepEqual(plan.tests,["load.test.js","math.test.js"]);
+});
+
+test("Run auto preserves late Jest, ESLint and npm audit diagnostics", async t => {
+  const {cwd} = fixture(t);
+  async function report(data, opts={}) {
+    const out = await runOutput({cwd, output:JSON.stringify(data),exit_code:1,...opts});
+    return out.content[0].text;
+  }
+  const ok = {status:"passed"};
+  const jest = {testResults:[ok,ok,ok,{name:"late.test.js",status:"failed",assertionResults:[
+    ok,ok,ok,{status:"failed",fullName:"late assertion",failureMessages:["Expected 42"]}]}]};
+  assert.match(await report(jest),/exit 1[\s\S]*late.test.js.*late assertion.*Expected 42/);
+  assert.match(await report(jest,{kind:"api"}),/\[API\]/);
+  const clean = {filePath:"x",messages:[]};
+  const lint = [...Array(40).fill(clean), {filePath:"last.js",messages:[
+    {severity:2,line:7,column:8,ruleId:"no-undef",message:"undefined symbol",source:"private source"}]}];
+  const result = await report(lint);
+  assert.match(result,/last.js:7:8.*no-undef.*undefined symbol/);
+  assert.doesNotMatch(result,/private source/);
+  const vulnerabilities = Object.fromEntries(Array.from({length:40},(_,i) => ["dep"+i,{severity:"low"}]));
+  vulnerabilities.late = {severity:"critical",via:[{title:"unsafe package"}]};
+  assert.match(await report({auditReportVersion:2,vulnerabilities},{max_tokens:100}),/critical.*late.*unsafe package/);
+});
+
 test("static CSS and SVG previews retain selectors, responsive groups, IDs and shape counts", async () => {
   const css = await structuredSummary(".css",":root{--accent:red} @media (min-width:40em){.box{background:url(data:private)}}");
   assert.match(css,/--accent[\s\S]+@media[\s\S]+\.box/);

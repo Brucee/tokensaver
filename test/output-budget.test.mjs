@@ -84,6 +84,13 @@ test("expired and evicted snapshot references fall back to complete reads", asyn
   assert.match(await read("age.txt", { snapshot: id(result) }), /reference text/);
 });
 
+test("a single matching file gets the normal limit even in a broad glob", async () => {
+  for (let i=0; i<15; i++) put("sparse-"+i+".txt", i === 14 ? rows.join("\n") : "empty");
+  const out = await read("sparse-*.txt",{content_regex:"row"});
+  assert.match(out,/120:row 119/);
+  assert.ok(id(out));
+});
+
 test("adaptive search retains later files and honors explicit budgets", async () => {
   for (let i = 0; i < 20; i++) put("wide-" + i + ".txt", rows.join("\n"));
   const broad = await read("wide-*.txt", { content_regex: "row" });

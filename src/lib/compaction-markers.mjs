@@ -2,6 +2,7 @@
 // engine is needed only for a post-compaction digest.
 import fs from "node:fs";
 import path from "node:path";
+import { sweepCache } from "./local-cache.mjs";
 import { tokensaverHome } from "./config.mjs";
 
 export const MARKER_TTL_MS = 900_000; // 15min — ignore a stale compact restart
@@ -17,6 +18,24 @@ function markerPath(sessionId) {
     throw new Error("Invalid compaction session id");
   }
   return path.join(markerDir(), `${sessionId}.json`);
+}
+
+// SessionStart(compact) can arrive without PreCompact, or more than once.
+// Claim the actual transcript boundary before returning a recovery message.
+export function claimBoundary(sessionId, host, boundary) {
+  markerPath(sessionId); // validate before using the ID in recall instructions
+  const dir = path.join(tokensaverHome(), "delivered-digests");
+  const key = process.getBuiltinModule("node:crypto").createHash("sha256")
+    .update(JSON.stringify([sessionId, host, boundary])).digest("base64url");
+  fs.mkdirSync(dir, {recursive:true});
+  sweepCache(dir, 30 * 86400000);
+  try {
+    fs.writeFileSync(path.join(dir, key + ".json"), "{}", { flag:"wx" });
+    return true;
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
 }
 
 export function markPendingCompaction(sessionId) {

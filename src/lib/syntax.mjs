@@ -115,10 +115,53 @@ function nodeCheck(absPath, content) {
     });
     return [];
   } catch (e) {
-    const msg = String(e.stderr ?? e.message).split("\n").filter(Boolean).pop() ?? "syntax error";
-    const m = /:(\d+)/.exec(String(e.stderr ?? ""));
-    return [{ line: m ? parseInt(m[1], 10) : 1, column: undefined, message: msg.replace(/^.*?:\d+\s*/, "") }];
+    const stderr = String(e.stderr || e.message);
+    const rows = stderr.split(/\r?\n/);
+    const location = /^\[stdin\]:(\d+)/m.exec(stderr);
+    const message = rows.find(row => /^SyntaxError:/.test(row)) ??
+      rows.find(row => /^\w*Error:/.test(row)) ?? "Node syntax check failed";
+    return [{ line: Number(location?.[1] ?? 1), column: undefined, message }];
   }
+}
+
+// Only ignore diagnostics on lines that survived the edit unchanged.
+// Compare lazily so clean writes still require just one parser invocation.
+export async function newProblems(file, original, current, problems) {
+  if (original == null || !problems.length) return problems;
+  const before = await checkSyntax(file, original, { strict:true });
+  if (!before.length) return problems;
+  const { diffArrays } = await import("diff");
+  const parts = diffArrays(original.split(/\r?\n/), current.split(/\r?\n/), { maxEditLength: 1000 });
+  if (!parts) return problems;
+  const fresh = unmatchedProblems(parts, before, problems);
+  if (fresh.length || !NODE_CHECK_EXTS.has(file.slice(file.lastIndexOf(".")).toLowerCase())) return fresh;
+
+  // Node stopped at the same old error. Compare both recovering parses
+  // so an independent error further down can still fail verification.
+  const baseline = await grammarProblems("javascript", original, true, 256);
+  const updated = await grammarProblems("javascript", current, true, 256);
+  return unmatchedProblems(parts, baseline, updated);
+}
+
+function unmatchedProblems(parts, before, problems) {
+  const mapped = new Map();
+  let oldLine = 1, newLine = 1;
+  for (const part of parts) {
+    if (!part.added && !part.removed) {
+      for (const p of before) {
+        if (p.line >= oldLine && p.line < oldLine + part.count)
+          mapped.set(p, newLine + p.line - oldLine);
+      }
+    }
+    if (!part.added) oldLine += part.count;
+    if (!part.removed) newLine += part.count;
+  }
+  return problems.filter(p => {
+    const old = before.find(b => mapped.get(b) === p.line && b.column === p.column && b.message === p.message);
+    if (!old || p.message === "Node syntax check failed") return true;
+    mapped.delete(old);
+    return false;
+  });
 }
 
 export function isCheckable(absPath) {
@@ -132,6 +175,10 @@ export async function checkSyntax(absPath, content, { strict = false } = {}) {
   if (NODE_CHECK_EXTS.has(ext)) return nodeCheck(absPath, content);
   const grammar = EXT_LANGUAGE[ext];
   if (grammar == null) return [];
+  return grammarProblems(grammar, content, strict);
+}
+
+async function grammarProblems(grammar, content, strict, limit = 5) {
   try {
     const parser = await getParser(); // Parser.init must land before Language.load
     const language = await getLanguage(grammar);
@@ -140,7 +187,7 @@ export async function checkSyntax(absPath, content, { strict = false } = {}) {
     parser.setLanguage(language);
     const tree = parser.parse(content);
     try {
-      return tree.rootNode.hasError ? collectProblems(tree.rootNode, []) : [];
+      return tree.rootNode.hasError ? collectProblems(tree.rootNode, [], limit) : [];
     } finally {
       tree.delete(); // WASM memory is not GC'd — release the tree
     }

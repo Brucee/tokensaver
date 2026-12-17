@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { sweepCache } from "./local-cache.mjs";
 import { getHost } from "../host/index.mjs";
 import { tokensaverHome, writeJsonAtomic } from "./config.mjs";
 
@@ -10,7 +11,9 @@ const hash = text => createHash("sha256").update(text).digest("base64url");
 // independent runs. Missing diagnostics don't prove that a test passed.
 export function testDelta({ cwd, compare, scope, important, regular, show }) {
   const name = hash(JSON.stringify([getHost().name, resolve(cwd ?? process.cwd()), scope, compare]));
-  const file = join(tokensaverHome(), "test-deltas", name + ".json");
+  const dir = join(tokensaverHome(), "test-deltas");
+  sweepCache(dir, 86400000);
+  const file = join(dir, name + ".json");
   if (important.length + regular.length > 4096) return;
   const fingerprint = item => hash(JSON.stringify([item.identity, item.n]));
   const errors = important.map(fingerprint);

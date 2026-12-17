@@ -5,6 +5,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
+import { consumeClaudeCall } from "../src/lib/claude-call.mjs";
+import { getHost } from "../src/host/index.mjs";
 import { trackedCall } from "../src/lib/usage-context.mjs";
 import { runSearch } from "../src/tools/search.mjs";
 import { runEdit } from "../src/tools/edit.mjs";
@@ -14,7 +16,7 @@ import { runInspect } from "../src/tools/inspect.mjs";
 
 const server = new McpServer({
   name: "tokensaver-code",
-  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.15",
+  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.16",
 });
 
 // Base directory when the call carries no cwd (the PreToolUse hook does not
@@ -32,7 +34,9 @@ async function sessionCwd() {
 const handle = (name, run) => async (args, extra) => {
   const cwd = args.cwd ? process.cwd() : await sessionCwd();
   const contextId = extra._meta?.["tokensaver/context"] ?? extra.sessionId;
-  return trackedCall(name, run, args, { cwd, contextId, sessionId: extra._meta?.["tokensaver/session"] });
+  const fromHook = getHost().name === "claude" ? consumeClaudeCall(extra._meta?.["claudecode/toolUseId"]) : undefined;
+  const sessionId = extra._meta?.["tokensaver/session"] ?? fromHook;
+  return trackedCall(name, run, args, { cwd, contextId, sessionId });
 };
 const reuse = z.boolean().optional().describe("Requires visible prior view.");
 

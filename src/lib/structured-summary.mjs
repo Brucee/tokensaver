@@ -33,8 +33,59 @@ function previewData(value, api = false) {
   return preview(value, 0);
 }
 
+// Diagnostic arrays are not samples. Extract only report fields, with the
+// most severe items first, then let Run apply comparison and token limits.
+function diagnosticRows(value) {
+  // A file name can repeat thousands of times in a report.
+  const clean = s => typeof s === "string" ? s.replace(/\s+/g, " ").replace(/Bearer\s+\S+/gi, "Bearer [redacted]").trim() : "";
+  const label = s => {
+    const text = clean(s);
+    return text.length > 256 ? "…" + text.slice(-255) : text;
+  };
+  const number = n => Number.isSafeInteger(n) ? n : 0;
+  const rows = [];
+  if (Array.isArray(value?.testResults)) {
+    for (const suite of value.testResults) {
+      const file = label(suite?.name);
+      const start = rows.length;
+      for (const item of Array.isArray(suite?.assertionResults) ? suite.assertionResults : []) {
+        if (item?.status !== "failed") continue;
+        const messages = Array.isArray(item.failureMessages) ? item.failureMessages.map(clean).join(" ") : "";
+        rows.push("FAIL " + file + " " + clean(item.fullName || item.title) + " " + messages);
+      }
+      if (rows.length === start && (suite?.status === "failed" || suite?.failureMessage))
+        rows.push("FAIL " + file + " " + clean(suite.message || suite.failureMessage));
+    }
+    rows.push("Tests: " + number(value.numFailedTests ?? rows.length) + " failed, " + value.testResults.length + " suites");
+  } else if (Array.isArray(value) && value.length && value.every(f => typeof f?.filePath === "string" && Array.isArray(f.messages))) {
+    const warnings = [];
+    for (const file of value) {
+      const path = label(file.filePath);
+      for (const m of file.messages) {
+        const warning = m?.severity === 1 && !m.fatal;
+        (warning ? warnings : rows).push((warning ? "Warning: " : "Error: ") +
+          path + ":" + number(m?.line) + ":" + number(m?.column) + " " + clean(m?.ruleId) + " " + clean(m?.message));
+      }
+      if (!file.messages.length && file.errorCount > 0) rows.push("Error: " + path + " (" + number(file.errorCount) + ")");
+    }
+    const total = "ESLint: " + rows.length + " errors, " + warnings.length + " warnings";
+    return rows.concat(warnings, total);
+  } else if ((value?.auditReportVersion && value.vulnerabilities) ||
+             (value?.metadata?.vulnerabilities && (value.vulnerabilities || value.advisories))) {
+    const groups = new Map(["critical","high","moderate","low","info","unknown"].map(k => [k,[]]));
+    for (const [key,v] of Object.entries(value.vulnerabilities ?? value.advisories)) {
+      const severity = groups.has(v?.severity) ? v.severity : "unknown";
+      const titles = Array.isArray(v?.via) ? v.via.map(a => clean(a?.title)).filter(Boolean) : [];
+      const name = clean(v?.name || v?.module_name || key);
+      groups.get(severity).push("Warning: " + severity + " " + name + " " + (clean(v?.title) || titles.join(", ")));
+    }
+    return [...groups.values()].flat().concat("npm audit: " + Object.keys(value.vulnerabilities ?? value.advisories).length + " findings");
+  } else return null;
+  return rows;
+}
+
 // HTTP headers can contain credentials. Retain the status code only.
-export function apiPreview(output, explicit = false) {
+export function apiPreview(output, explicit = false, includeDiagnostics = false) {
   const clean = output.trim();
   const status = /^HTTP\/[\d.]+\s+(\d{3})\b/i.exec(clean)?.[1];
   const body = status ? clean.split(/\r?\n\r?\n/).slice(1).join("\n\n").trim() : clean;
@@ -43,6 +94,10 @@ export function apiPreview(output, explicit = false) {
   const header = status ? "HTTP " + status + " " : "";
   try { value = JSON.parse(body); } catch {
     return status || explicit ? header + "[Invalid API JSON. Body omitted.]" : null;
+  }
+  if (includeDiagnostics && !explicit && !status) {
+    const rows = diagnosticRows(value);
+    if (rows) return rows;
   }
   const graph = value && typeof value === "object" && !Array.isArray(value) &&
     ("errors" in value || ("data" in value && "extensions" in value));

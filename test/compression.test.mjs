@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync, statSync, utimesSync, readFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { acquireGuard } from "../src/lib/local-cache.mjs";
+import { mkdirSync, existsSync, mkdtempSync, writeFileSync, rmSync, statSync, utimesSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFile, execFileSync } from "node:child_process";
@@ -43,10 +47,105 @@ test("eight distinct reads count independently, inherited settings apply once pe
   for (const prefix of ["mcp__code__", "mcp__plugin_tokensaver_code__"]) {
     const queries = Array.from({length:8},(_,i) => ({file_glob_patterns:[i+".js"]}));
     const weight = args => equivalentCallsFor(prefix+"Search",args);
+    const ranges = queries.map((_,i) => ({file_glob_patterns:["same.js#"+(i+1)+"-"+(i+2)]}));
+    assert.equal(weight({queries:ranges}),2);
     assert.equal(weight({queries}),16);
     assert.equal(weight({queries,summary:true}),24);
     assert.equal(weight({queries:[{symbol:"x",summary:true},{summary:true,symbol:"x"}]}),3);
     assert.equal(weight({queries:[{summary:false},{content_regex:"a"}],summary:true}),6);
+  }
+});
+
+test("a stale lock contender cannot evict a replacement between stat and rmdir", t => {
+  const {cwd} = setup(t);
+  const path = join(cwd,"race.lock");
+  mkdirSync(path);
+  const old = new Date(Date.now() - 120000);
+  utimesSync(path,old,old);
+  let winner;
+  const remove = fs.rmdirSync;
+  // Pause the first contender at the last possible moment and let another win.
+  const hook = t.mock.method(fs,"rmdirSync",function(target,...args) {
+    if (target === path && !winner) {
+      hook.mock.restore();
+      syncBuiltinESMExports();
+      winner = acquireGuard(path);
+    }
+    return remove(target,...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const late = acquireGuard(path);
+    assert.ok(winner);
+    assert.ok(!late);
+    assert.ok(!acquireGuard(path));
+    winner();
+    assert.ok(!existsSync(path));
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("an expired owner cannot release the current owner's guard", t => {
+  const {cwd} = setup(t);
+  const path = join(cwd,"owner.lock");
+  const expired = acquireGuard(path);
+  const old = new Date(Date.now() - 120000);
+  utimesSync(join(path,readdirSync(path)[0]),old,old);
+  const current = acquireGuard(path);
+  assert.ok(current);
+  expired();
+  assert.ok(!acquireGuard(path));
+  current();
+  assert.ok(!existsSync(path));
+});
+
+test("stale writer and reminder locks recover, fresh locks remain held", t => {
+  const {home,cwd} = setup(t);
+  const old = new Date(Date.now() - 120000);
+  const key = value => createHash("sha256").update(value).digest("hex");
+  const folder = join(home,"compression","claude",key("writer"));
+  const lock = join(folder,"writing");
+  mkdirSync(lock,{recursive:true});
+  recordMeasurement({tool:"Run",output:10},"writer");
+  assert.ok(existsSync(lock));
+  utimesSync(lock,old,old);
+  recordMeasurement({tool:"Run",output:20},"writer");
+  assert.ok(!existsSync(lock));
+  assert.equal(compressionStats(["writer"]).output,30);
+  assert.equal(JSON.parse(readFileSync(join(folder,"totals.json"),"utf8")).Run.output,20);
+
+  const state = join(cwd,"tokensaver-edit-state-"+key("claude/writer")+".json");
+  const guard = state+".lock";
+  mkdirSync(guard);
+  writeFileSync(state,JSON.stringify({previous:Date.now()}));
+  const hook = () => execFileSync(process.execPath,[resolve("scripts/session-hook.cjs")],{
+    env:{...process.env,TMP:cwd,TEMP:cwd,TMPDIR:cwd}, encoding:"utf8",
+    input:JSON.stringify({hook_event_name:"PreToolUse",session_id:"writer",tool_name:"mcp__plugin_tokensaver_code__Edit",
+      tool_input:{cwd,edits:[{file_path:"a"}]}}),
+  });
+  assert.equal(hook(),"");
+  utimesSync(guard,old,old);
+  assert.match(hook(),/Consider batching/);
+  assert.ok(!existsSync(guard));
+});
+
+test("project and comparison cache sweeps only expire derived files", async t => {
+  const {home,cwd,call} = setup(t);
+  const expired = new Date(Date.now() - 31 * 86400000);
+  for (const name of ["project","test-deltas"]) {
+    const dir = join(home,name);
+    mkdirSync(dir,{recursive:true});
+    for (const file of ["keep.json","a".repeat(43)+".json"]) {
+      const path = join(dir,file);
+      writeFileSync(path,"{}");
+      utimesSync(path,expired,expired);
+    }
+    if (name === "project") await scanProject(cwd);
+    else await call("Run",{output:"Error: first",compare:"test"});
+    assert.ok(existsSync(join(dir,"keep.json")));
+    assert.ok(!existsSync(join(dir,"a".repeat(43)+".json")));
   }
 });
 

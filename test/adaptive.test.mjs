@@ -158,6 +158,17 @@ test("partial batches and oversized deltas never provide hidden baselines", asyn
   assert.match(await search({queries,snapshot:"auto"}),/renamed/);
 });
 
+test("Adaptive marks only shortened outlines", async t => {
+  const {write,search} = setup(t);
+  write(".tokensaver.json",'{"profile":"Adaptive"}');
+  write("small.txt","plain text");
+  write("simple.js","export const count = 1;\n");
+  assert.doesNotMatch(await search(file("*.txt")),/Adaptive outline/);
+  const simple = await search(file("*.js"));
+  assert.match(simple,/export const count/);
+  assert.doesNotMatch(simple,/Adaptive outline/);
+});
+
 test("Adaptive outlines broad reads, expands targeted reads and honors overrides", async t => {
   const { write, search } = setup(t);
   write(".tokensaver.json",'{"profile":"Adaptive"}');
