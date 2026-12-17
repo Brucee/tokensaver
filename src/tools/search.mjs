@@ -857,8 +857,7 @@ async function search(args, context = {}) {
     if (adapt && hitFiles < BROAD_MATCH_THRESHOLD && ranged.length > limit) {
       const full = await renderHits(ranged.slice(0, linesPerFile));
       const extra = ranged.length > linesPerFile ? "\n[+" + (ranged.length - linesPerFile) + " from L" + ranged[linesPerFile].lineStart + "]" : "";
-      expanded.set(entry, full + extra);
-      if (extra || full.includes("[⋯")) completeRead = false;
+      expanded.set(entry, { content: full + extra, complete: !extra && !full.includes("[⋯") });
     } else if (ranged.length > shown.length || content.includes("[⋯")) completeRead = false;
     if (rank && ranged.length > shown.length) {
       content += `\n[+${ranged.length - shown.length} lower-ranked declarations]`;
@@ -890,8 +889,22 @@ async function search(args, context = {}) {
   }
 
   if (adapt && hitFiles >= BROAD_MATCH_THRESHOLD && entries.some(e => e.matchCount > shortLimit)) completeRead = false;
-  for (const [entry, content] of expanded) entry.content = content;
   if (rank) entries.unshift(...ranked);
+  // Expand only while the full renderings still fit the content budget, so a
+  // file with many hits cannot push later files out of the output.
+  if (expanded.size) {
+    const size = e => renderFileTag(e, cwd).length;
+    let used = entries.reduce((n, e) => n + size(e), 0);
+    for (const e of entries) {
+      const wide = expanded.get(e);
+      if (!wide) continue;
+      const delta = size({ ...e, content: wide.content }) - size(e);
+      if (used + delta > envCap() * CONTENT_BUDGET_FRACTION) { completeRead = false; continue; }
+      e.content = wide.content;
+      used += delta;
+      if (!wide.complete) completeRead = false;
+    }
+  }
   // Assemble envelope.
   const parts = [`<cwd path="${xmlEscape(cwd)}" />`];
   if (unsupported) diagnostics.push(`${unsupported} file(s) skipped without symbol grammar.`);

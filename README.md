@@ -6,14 +6,11 @@
 
 tokenSaver runs on your machine and requires no separate account or subscription. It sends no telemetry. The first dependency install and optional daily GitHub update check need a network connection. Tools that you configure to use remote databases or model providers connect to those services.
 
-## What's new in 1.0.16
+## What's new in 1.0.17
 
-- **Session-specific reports.** Claude Code attributes [output compression](#reading-savings) to the session that made each call. On Codex, `tokensaver savings` picks up the current thread automatically.
-- **Reliable test comparisons.** [`Run.compare`](#terminal-output) keeps sessions separate. If MCP cannot identify the session or context, it explains why comparison was skipped and shows the diagnostics. Auto mode surfaces failures buried in Jest, ESLint and npm audit JSON.
-- **More precise edit verification.** [`Edit` with `verify:true`](#sql-and-edit-output) shows the Node syntax error and its line number. When an existing error stops Node, Tree-sitter checks for new errors further down the file.
-- **Focused searches and tests.** [Search](#search-limits-and-settings) applies its broad regex limit only when at least 12 files match. [Affected tests](#project-map-and-affected-tests) can stay targeted when a dynamic import is unrelated to your changes.
+- **Search keeps every matching file visible.** When fewer than 12 files match a broad regex [search](#search-limits-and-settings), a file with many hits shows more of them only while the whole result still fits the output budget. In 1.0.16 one such file could push the files after it out of the output.
 
-[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.16)
+[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.17)
 
 ## Try it in a project
 
@@ -199,7 +196,7 @@ The plugin doesn't compress prompts — it **reduces the number of round-trips a
 - Reads are limited to 4 MiB per file; images to 4 attachments and 8 MiB combined per call. A content regexp has a 1-second execution limit per file. Errors and truncated output are reported; narrow the query to retrieve omitted material.
 - Text and path lists share the configured output budget. Content search stops reading more files when its output budget is exhausted.
 - Reuse `if_modified_since` only when the previous response covered the requested content. Do not use it to retrieve previously truncated or unread sections.
-- Compact regex searches spanning at least 12 matching files adapt the per-file match limit to leave room for later files. Set `lines_per_file` explicitly (0 for unlimited), set `file_limit`, or use `compact: false` to skip this adjustment.
+- Compact regex searches spanning at least 12 matching files adapt the per-file match limit to leave room for later files. With fewer matching files, a file shows more hits only while the whole result fits the output budget. Set `lines_per_file` explicitly (0 for unlimited), set `file_limit`, or use `compact: false` to skip this adjustment.
 
 #### Batched and progressive searches
 

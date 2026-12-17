@@ -1,6 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync, utimesSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSearch } from "../src/tools/search.mjs";
@@ -191,4 +191,19 @@ test("symbol supports declarations across the shipped grammars", async () => {
     assert.match(out, /return 1/, ext);
     if (ext === "py") assert.match(out, /1:@decorator/);
   }
+});
+
+test("broad searches never let one file's expanded hits push later files out", async () => {
+  mkdirSync(join(cwd, "broad"), { recursive: true });
+  for (let i = 0; i < 20; i++) {
+    const hits = i < 3 ? Array.from({ length: 600 }, (_, k) => "const hit" + k + " = " + k + "; // padding padding padding") : [];
+    put("broad/f" + String(i).padStart(2, "0") + ".js", [...hits, "const other = 1;", ""].join("\n"));
+  }
+  const out = await search(["broad/*.js"], { content_regex: "hit\\d+" });
+  assert.doesNotMatch(out, /status="(?:omitted|truncated)"|total-content cap/);
+  for (const name of ["f00", "f01", "f02"]) {
+    const body = new RegExp('<file path="broad/' + name + '\\.js"[^>]*>([\\s\\S]*?)</file>').exec(out)?.[1] ?? "";
+    assert.match(body, /hit0 = 0/, name + " must keep visible hits");
+  }
+  assert.match(out, /\[\+\d+ from L\d+\]/);
 });
