@@ -11,7 +11,8 @@ import {
   parseLineRangeSuffix, parseCellSuffix, isIpynbPath,
 } from "../lib/elision.mjs";
 import { mcpError } from "../lib/errors.mjs";
-import { checkSyntax } from "../lib/syntax.mjs";
+import { checkSyntax, isCheckable } from "../lib/syntax.mjs";
+import { createHash } from "node:crypto";
 import { featureEnabled, loadSettings } from "../lib/config.mjs";
 
 const YELLOW = "\x1b[33m";
@@ -245,9 +246,38 @@ function pickCell(nb, target) {
 
 const cellSource = (cell) => (Array.isArray(cell.source) ? cell.source.join("") : cell.source ?? "");
 
+const digest = (data) => createHash("sha256").update(data).digest("hex");
+
+// Read back final bytes once per path, even if several ranges were edited.
+// Syntax is checked statically, never by running project code.
+async function verifyWrites(writes, cwd, texts, onVerified) {
+  let failed = false;
+  for (const [file, expected] of writes) {
+    try {
+      const actual = readFileSync(file);
+      if (digest(actual) !== expected) throw Error("final bytes differ from the requested write");
+      let detail = "bytes";
+      if (file.endsWith(".ipynb")) {
+        JSON.parse(actual.toString("utf8"));
+        detail += " + notebook JSON";
+      } else if (isCheckable(file) && featureEnabled("syntaxValidation", cwd)) {
+        const problems = await checkSyntax(file, actual.toString("utf8"), { strict: true });
+        if (problems.length) throw Error("syntax: " + problems.slice(0, 3).map((p) => "#" + p.line + " " + p.message).join(", "));
+        detail += " + syntax";
+      }
+      texts.push("Verified " + file + " (" + detail + ")");
+      onVerified?.(file, actual.toString("utf8"));
+    } catch (e) {
+      failed = true;
+      texts.push("Verification failed after writing " + file + ": " + e.message + ". Changes remain on disk.");
+    }
+  }
+  return failed;
+}
+
 // ---------- main ----------
 
-export async function runEdit(args, { cwd: sessionCwd } = {}) {
+export async function runEdit(args, { cwd: sessionCwd, onVerified } = {}) {
   if (loadSettings().enabled === false) return mcpError("tokenSaver is disabled in settings.", "TOKENSAVER_DISABLED");
   const cwd = args.cwd ? resolveSessionPath(args.cwd, sessionCwd ?? process.cwd()) : (sessionCwd ?? process.cwd());
 
@@ -266,6 +296,8 @@ export async function runEdit(args, { cwd: sessionCwd } = {}) {
     else groups.push([key, [e]]);
   }
 
+  const writes = args.verify || args.impact ? new Map() : null;
+  const advice = new Set();
   const resultTexts = [];
   const resultMeta = {
     appliedCount: 0,
@@ -278,7 +310,7 @@ export async function runEdit(args, { cwd: sessionCwd } = {}) {
   for (const [rawPath, edits] of groups) {
     let r;
     try {
-      r = await applyFileEdits(rawPath, edits, cwd);
+      r = await applyFileEdits(rawPath, edits, cwd, args.compact === false ? null : advice, writes, args.verify);
     } catch (e) {
       r = { text: `ERROR: ${rawPath}: ${e.message}`, isError: true, errorCode: "EDIT_IO_FAILED",
         appliedCount: 0, replaceAllOccurrences: 0, largeOverwrites: 0, largeOldStringEdits: 0, hadErrors: edits.length };
@@ -292,6 +324,17 @@ export async function runEdit(args, { cwd: sessionCwd } = {}) {
     if (r.isError) resultMeta.lastErrorCode = r.errorCode;
   }
 
+  if (args.verify && await verifyWrites(writes, cwd, resultTexts, onVerified)) {
+    resultMeta.hadErrors++;
+    resultMeta.lastErrorCode = "EDIT_VERIFY_FAILED";
+  }
+  if (args.impact && writes.size) {
+    try {
+      const { projectReport } = await import("../lib/project.mjs");
+      resultTexts.push(await projectReport(cwd, [...writes.keys()], 600));
+    } catch { resultTexts.push("Impact unavailable. Run the full suite."); }
+  }
+  resultTexts.push(...advice);
   const isError = resultMeta.hadErrors > 0;
   const out = { content: [{ type: "text", text: resultTexts.join("\n") }] };
   if (isError) {
@@ -301,7 +344,7 @@ export async function runEdit(args, { cwd: sessionCwd } = {}) {
   return out;
 }
 
-async function applyFileEdits(rawPath, edits, cwd) {
+async function applyFileEdits(rawPath, edits, cwd, advice, writes, verifying) {
   const errors = [];
   const diagnostics = [];
   const applied = [];
@@ -384,7 +427,7 @@ async function applyFileEdits(rawPath, edits, cwd) {
   }
 
   if (isNotebook) {
-    return applyNotebookEdits(rawPath, pathPart, absPath, edits, cellTarget, original, meta);
+    return applyNotebookEdits(rawPath, pathPart, absPath, edits, cellTarget, original, meta, writes);
   }
 
   // --- sequential text edits --------------------------------------------
@@ -491,6 +534,7 @@ async function applyFileEdits(rawPath, edits, cwd) {
   if (anyApplied) {
     mkdirSync(dirname(absPath), { recursive: true });
     writeFileRetry(absPath, content);
+    writes?.set(absPath, digest(content));
   }
 
   const fileLabel = applied.length === 0
@@ -516,19 +560,24 @@ async function applyFileEdits(rawPath, edits, cwd) {
       warn.push(w);
     }
     if (a.replacedAllCount > 1) {
-      const shown = a.matchRanges.slice(0, LIST_CAP);
+      const shown = a.matchRanges.slice(0, advice ? 3 : LIST_CAP);
       const more = a.replacedAllCount - shown.length;
       warn.push(`ℹ ${p}replace_all replaced ${a.replacedAllCount} occurrences: ${rangesText(shown)}${more > 0 ? `, … and ${more} more` : ""}`);
       continue;
     }
     if (a.matchRanges.length > 1) {
       const extra = a.matchRanges.filter((_, j) => j !== a.appliedIndex);
-      warn.push(`${YELLOW}⚠ ${p}${extra.length} additional ${extra.length === 1 ? "match" : "matches"}. Use file_path with #line to disambiguate: ${rangesText(extra)}${RESET}`);
+      if (advice) {
+        warn.push(`⚠ ${p}${extra.length} additional matches: ${rangesText(extra.slice(0, 3))}${extra.length > 3 ? " …" : ""}`);
+        advice.add("Use #line to disambiguate matches.");
+      } else {
+        warn.push(`${YELLOW}⚠ ${p}${extra.length} additional ${extra.length === 1 ? "match" : "matches"}. Use file_path with #line to disambiguate: ${rangesText(extra)}${RESET}`);
+      }
     }
   }
 
   let syntaxNote = "";
-  if (anyApplied && featureEnabled("syntaxValidation", cwd)) {
+  if (anyApplied && !verifying && featureEnabled("syntaxValidation", cwd)) {
     try {
       const problems = await checkSyntax(absPath, content);
       if (problems.length > 0) {
@@ -545,13 +594,22 @@ async function applyFileEdits(rawPath, edits, cwd) {
     const rangesAdjusted = applied.length > 1 && applied.some((a) => a.hadLineRange);
     text = `${fileLabel} (${editsCountText(total - localErrors, total)}, ${change})` +
       (warn.length ? "\n" + warn.join("\n") : "") +
-      (rangesAdjusted ? "\nℹ Ranges are adjusted to final file positions." : "") +
+      (rangesAdjusted && !advice ? "\nℹ Ranges are adjusted to final file positions." : "") +
       syntaxNote;
-    if (meta.largeOverwrites > 0) {
-      text += `\n⚠ Overwrote a mostly-unchanged ${countLines(original ?? "")}-line file by re-emitting its full contents. For a few changes to an existing file, prefer targeted edits or \`replace_all\`. Reserve \`overwrite\` for genuine full rewrites.`;
-    }
-    if (meta.largeOldStringEdits > 0) {
-      text += `\n⚠ Large \`old_string\`: prefer a short unique marker or a \`#line-range\` (e.g. \`file#120-140\`) over quoting a big span.`;
+    if (advice) {
+      if (rangesAdjusted) advice.add("ℹ Ranges use final file positions.");
+      if (meta.largeOverwrites) {
+        text += "\n⚠ Mostly unchanged overwrite.";
+        advice.add("Prefer targeted edits or replace_all for small changes.");
+      }
+      if (meta.largeOldStringEdits) advice.add("⚠ Large old_string. Use a unique marker or #line-range.");
+    } else {
+      if (meta.largeOverwrites > 0) {
+        text += `\n⚠ Overwrote a mostly-unchanged ${countLines(original ?? "")}-line file by re-emitting its full contents. For a few changes to an existing file, prefer targeted edits or \`replace_all\`. Reserve \`overwrite\` for genuine full rewrites.`;
+      }
+      if (meta.largeOldStringEdits > 0) {
+        text += `\n⚠ Large \`old_string\`: prefer a short unique marker or a \`#line-range\` (e.g. \`file#120-140\`) over quoting a big span.`;
+      }
     }
   }
   for (const d of diagnostics) text += (text ? "\n" : "") + d;
@@ -579,7 +637,7 @@ function fuzzyMatchedSlice(content, appliedAt) {
   return slice.length > 2000 ? slice.slice(0, 2000) + "\n…" : slice;
 }
 
-async function applyNotebookEdits(rawPath, pathPart, absPath, edits, cellTarget, original, meta) {
+async function applyNotebookEdits(rawPath, pathPart, absPath, edits, cellTarget, original, meta, writes) {
   const errors = [];
   const applied = [];
   let localErrors = 0;
@@ -739,7 +797,9 @@ async function applyNotebookEdits(rawPath, pathPart, absPath, edits, cellTarget,
 
   if (applied.length > 0) {
     mkdirSync(dirname(absPath), { recursive: true });
-    writeFileRetry(absPath, JSON.stringify(nb, null, 1) + "\n");
+    const serialized = JSON.stringify(nb, null, 1) + "\n";
+    writeFileRetry(absPath, serialized);
+    writes?.set(absPath, digest(serialized));
   }
   const labels = applied.map((a) => a.label).join("; ");
   let text = applied.length ? `${pathPart} (${labels})` : "";
@@ -761,6 +821,9 @@ export const editSchema = {
   inputSchema: {
     type: "object",
     properties: {
+      impact: { type: "boolean" },
+      verify: { type: "boolean" },
+      compact: { type: "boolean" },
       cwd: { type: "string" },
       edits: {
         type: "array",

@@ -62,6 +62,7 @@ export const capabilities = {
   sessionTitle: false,     // sessionTitle is a Claude-only hook output field
   postCompactDigest: true, // "compacted".replacement_history = preserved items
   router: false,           // Codex has native model_provider — pointless
+  userMessage: false,      // systemMessage on Codex hooks not verified
 };
 
 export default { name, homeDir, legacyHome, normalizeHookInput, hostSettingsFile, toolNames, capabilities };

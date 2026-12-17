@@ -34,7 +34,7 @@ const EDIT_JOB_TOOLS = new Set(["Edit", "Write", "NotebookEdit", "apply_patch"])
 function ownTools() {
   const p = HOST.toolNames.mcpPrefix;
   return {
-    re: new RegExp(`^${p}(Search|Edit|Sql)$`),
+    re: new RegExp(`^${p}(Search|Inspect|Edit|Sql|Run)$`),
     search: `${p}Search`,
     edit: `${p}Edit`,
     sql: `${p}Sql`,
@@ -188,6 +188,8 @@ function handlePreToolUse(input) {
       return {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
+          // Codex requires an explicit allow with updatedInput. Keep Claude's permission flow unchanged.
+          ...(HOST.name === "codex" ? { permissionDecision: "allow" } : {}),
           updatedInput: { ...toolInput, cwd: input.cwd },
           ...(nudge ? { additionalContext: nudge } : {}),
         },
@@ -415,8 +417,13 @@ if (input && typeof input === "object") {
     }
     switch (input.hook_event_name) {
       case "SessionStart":
+        // systemMessage is shown to the user directly; additionalContext only
+        // reaches the model, which often never mentions it.
         out = sessionStartTip
-          ? { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: sessionStartTip } }
+          ? {
+              ...(HOST.capabilities.userMessage ? { systemMessage: sessionStartTip.message } : {}),
+              hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: sessionStartTip.context },
+            }
           : undefined;
         break;
       case "PreToolUse":

@@ -23,7 +23,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(Read|Grep|Glob|Edit|Write|NotebookEdit|apply_patch|Task|Agent|Bash|PowerShell|mcp__(plugin_tokensaver_code|code)__(Search|Edit|Sql))$",
+        "matcher": "^(Read|Grep|Glob|Edit|Write|NotebookEdit|apply_patch|Task|Agent|Bash|PowerShell|mcp__(plugin_tokensaver_code|code)__(Search|Inspect|Edit|Sql|Run))$",
         "hooks": [
           {
             "type": "command",

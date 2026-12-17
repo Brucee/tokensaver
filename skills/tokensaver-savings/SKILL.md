@@ -17,7 +17,7 @@ tokenSaver estimates what its MCP calls would have cost as native tool calls.
   - `Sql` → `5` flat, anything else → `1`
 - In Claude Code Mode, `codeModeCalls` counts successful tokenSaver calls inside scripts. These calls contribute to `totalSaverCalls`, the tool breakdown and equivalent native calls. Exclude them and their equivalents from the formula below because a script can perform multiple operations in one model turn. Report activity counts for Code Mode and label mixed-session estimates as direct calls only. Older saved statistics retain their original calculation.
 - `callsSaved = max(0, equivalent / 1.29 − actualCalls)` — roundtrips avoided; 1.29 is the measured number of native tool calls the model already packs per turn, so the value can be fractional.
-- `timeSaved = callsSaved × 8.8s` (measured mean of a native file-op roundtrip). Session and lifetime time are recomputed from `callsSaved`, so older sessions follow the current constant.
+- `timeSaved = callsSaved × 8.8s` (measured mean of a native file-op roundtrip). Session and lifetime time are recomputed from `callsSaved`, so older sessions follow the current constant. It is estimated agent time summed over all sessions and subagents (shown as "agent time" in the status line), not wall-clock time: parallel sessions can push it above the calendar time elapsed.
 - `tokensSaved = callsSaved × avgTokensPerTurn` (no multiplier).
 - Session files also carry `saverCallsByKind` (`Search`/`Edit`/`Sql`/`other`); sessions scanned before the field existed have no breakdown.
 - `costSaved` uses the embedded per-model pricing (e.g. sonnet $3/$15, opus $5/$25, haiku $0.8/$4 per million).

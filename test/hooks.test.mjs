@@ -1,15 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOK = join(HERE, "..", "scripts", "session-hook.cjs");
 
-function runHook(payload) {
+function runHook(payload, host) {
   const r = spawnSync(process.execPath, ["--no-warnings=ExperimentalWarning", HOOK], {
+    env: host ? { ...process.env, TOKENSAVER_HOST: host } : process.env,
     input: JSON.stringify(payload),
     encoding: "utf8",
   });
@@ -88,6 +89,23 @@ test("PreToolUse: own MCP tool without cwd → cwd injected", () => {
   });
 });
 
+test("PreToolUse: Inspect and Run share the project root with Search on both hosts", () => {
+  const { hooks } = JSON.parse(readFileSync(join(HERE, "..", "hooks", "hooks.json"), "utf8"));
+  const matcher = new RegExp(hooks.PreToolUse[0].matcher);
+  for (const [host, prefix] of [["codex", "mcp__code__"], ["claude", "mcp__plugin_tokensaver_code__"]]) {
+    for (const [name, tool_input] of [["Inspect", { stats: true }], ["Run", { output: "ok" }]]) {
+      const tool_name = prefix + name;
+      assert.ok(matcher.test(tool_name));
+      const event = { ...base, hook_event_name: "PreToolUse", tool_name, tool_input };
+      const result = runHook(event, host).hookSpecificOutput;
+      assert.deepEqual(result.updatedInput, { ...tool_input, cwd: base.cwd });
+      assert.equal(result.permissionDecision, host === "codex" ? "allow" : undefined);
+      assert.equal(runHook({ ...event, permission_mode: "auto" }, host), undefined);
+      assert.equal(runHook({ ...event, tool_input: { ...tool_input, cwd: "/other" } }, host), undefined);
+    }
+  }
+});
+
 test("PreToolUse: own MCP tool with cwd → untouched", () => {
   const out = runHook({ ...base, hook_event_name: "PreToolUse", tool_name: "mcp__plugin_tokensaver_code__Edit", tool_input: { cwd: "D:\\other", edits: [] } });
   assert.equal(out, undefined);
@@ -105,6 +123,18 @@ test("PreToolUse: Task general-purpose → untouched", () => {
 });
 
 // ---- codex envelopes (verified live on codex 0.162.1) ----
+
+test("PreToolUse (codex): allow accompanies cwd rewrites only", () => {
+  const event = { ...base, hook_event_name: "PreToolUse", tool_name: "mcp__code__Search", tool_input: { content_regex: "foo" } };
+  const out = runHook(event, "codex");
+  assert.deepEqual(out.hookSpecificOutput, {
+    hookEventName: "PreToolUse",
+    permissionDecision: "allow",
+    updatedInput: { ...event.tool_input, cwd: base.cwd },
+  });
+  assert.equal(runHook({ ...event, tool_input: { ...event.tool_input, cwd: "D:\\other" } }, "codex"), undefined);
+  assert.equal(runHook({ ...event, permission_mode: "auto" }, "codex"), undefined);
+});
 
 test("PreToolUse (codex): apply_patch → Edit nudge", () => {
   const previousHost = process.env.TOKENSAVER_HOST;

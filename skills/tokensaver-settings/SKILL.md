@@ -21,7 +21,7 @@ Run `--show` for the full list. Main keys:
 - `postCompactionDigest` — recovered-turns digest after compaction
 - `syntaxValidation` — tree-sitter/`node --check` advisory on Edit
 - `autoSessionTitle`, `spinnerVerbs`, `defaultAgent` — **Claude only**; saved but inert on Codex
-- `updateCheck` — daily update notification
+- `updateCheck` — update notification (GitHub checked daily, reminder at most every 3 days)
 - `sqlLocalEnvFile` — path of a dotenv file with `MYSQL_USER` (default `root`) and `MYSQL_PASSWORD`, used by `Sql` for passwordless `mysql://` URLs on localhost. A string, so set it by editing `<plugin home>/settings.json`: the CLI accepts booleans only
 - `sql` — JSON policy in the host settings file under `tokensaver.sql`; Claude uses its shared settings, Codex uses `<plugin home>/host-settings.json`
 

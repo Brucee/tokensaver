@@ -11,10 +11,15 @@ tokenSaver is a Claude Code and Codex plugin that compresses tool round-trips (S
 
 ## Tools (MCP server `code`)
 
-The three tools are `Search`, `Edit`, `Sql` — on Claude Code they are exposed as `mcp__plugin_tokensaver_code__*`, on Codex as `mcp__code__*`.
+The tools are `Search`, `Inspect`, `Edit`, `Sql` and `Run` — on Claude Code they are exposed as `mcp__plugin_tokensaver_code__*`, on Codex as `mcp__code__*`.
 
-- `Search` — file discovery + content match + TS/JS summary + importer graph in one call.
-- `Edit` — batch multi-file edits with fuzzy matching, `#line-range` and `#cell=` addressing, syntax validation and protected paths.
+- `Search` accepts up to eight `queries`. Use `symbol` for definitions, `semantic` for ranked questions, and `summary` for structured data or static HTML. Use `page_lines` for a first look or `deduplicate: true` across similar files. Set `snapshot: "auto"` only while the prior complete view is still visible. Request `"new"` after compaction.
+- `Inspect` combines definitions, likely callers, references, dependencies, tests and static syntax checks. For a symbol search use `smart_context: true` to append related locations.
+- `Run` filters captured terminal output including Git diffs, log subjects and status. Pipe logs through `tokensaver run` or pass captured text before displaying it. The host executes commands.
+- Use `Inspect` with one of `project:true` for the local map, `changed_files` for JS/TS impact and test candidates, or `stats:true` for repeated requests. `Edit` accepts `impact:true`. CLI equivalents are `map` and `impact <paths...>`.
+- `Search` and symbol `Inspect` can set `reuse:true` only with earlier views still visible. Omit after compaction. CSS/SVG support `summary:true`. Pipe REST/GraphQL JSON to `tokensaver run` before displaying it.
+- `.tokensaver.json` accepts `profile` values Balanced (default), Aggressive and Ultra. Explicit budgets take priority.
+- `Edit` batches targeted edits across files. With `verify: true`, it reads back final bytes and checks supported syntax. Verification errors leave writes on disk.
 - `Sql` — read queries against postgres/mysql/sqlite/duckdb with schema introspection and auto-LIMIT.
 
 ## Commands

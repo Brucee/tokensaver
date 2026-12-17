@@ -7,3 +7,10 @@ CHANGELOG.md
 REPORT-REVISIONE.md
 PORTING-CODEX.md
 .codex-hook-dump.jsonl
+HANDOFF*.md
+REPORT-*.md
+INSTALLAZIONE-*.md
+.tokensaver.json
+.env
+.env.*
+!.env.example

@@ -104,6 +104,7 @@ export function loadProjectFlags(cwd = process.cwd()) {
   const flags = { ...DEFAULT_FLAGS, syntaxValidation: loadSettings().syntaxValidation };
   const project = readJsonSafe(join(cwd, PROJECT_FLAGS_FILE));
   if (project) {
+    if (typeof project.profile === "string") flags.profile = project.profile;
     for (const key of Object.keys(DEFAULT_FLAGS)) {
       if (typeof project[key] === "boolean") flags[key] = project[key];
     }
@@ -118,6 +119,17 @@ export function loadProjectFlags(cwd = process.cwd()) {
   }
   if (process.env[FEATURE_ENV_PREFIX + "PROTECTEDFILES"] != null) flags.protectFiles = flags.protectedFiles;
   return flags;
+}
+
+const profiles = {
+  balanced:   { search: 150000, inspect: 2300, run: 1800, sql: 24000 },
+  aggressive: { search: 3500, inspect: 1400, run: 900, sql: 10000 },
+  ultra:      { search: 1200, inspect: 750, run: 450, sql: 4000 },
+};
+
+export function projectBudget(cwd) {
+  const key = (process.env.TOKENSAVER_PROFILE || loadProjectFlags(cwd).profile || "balanced").toLowerCase();
+  return Object.hasOwn(profiles, key) ? profiles[key] : profiles.balanced;
 }
 
 export function featureEnabled(name, cwd) {

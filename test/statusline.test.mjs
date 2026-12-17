@@ -66,7 +66,7 @@ test("status line renders session savings segment", async () => {
 
 test("status line without session_id renders zeroed fallback", () => {
   const out = strip(runStatusLine({}));
-  assert.match(out, /TOKENSAVER est\. session savings: \$0\.00 · 0 tokens · 0s · 0 roundtrips/);
+  assert.match(out, /TOKENSAVER est\. session savings: \$0\.00 · 0 tokens · 0s agent time · 0 roundtrips/);
 });
 
 test("status line formats tokens/duration compactly", () => {

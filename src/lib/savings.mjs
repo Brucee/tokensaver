@@ -148,7 +148,7 @@ function ownToolKind(name) {
   for (const prefix of OWN_PREFIXES) {
     if (name.startsWith(prefix)) {
       const kind = name.slice(prefix.length);
-      return kind === "Search" || kind === "Edit" || kind === "Sql" ? kind : "other";
+      return kind === "Search" || kind === "Edit" || kind === "Sql" || kind === "Run" || kind === "Inspect" ? kind : "other";
     }
   }
   return undefined;

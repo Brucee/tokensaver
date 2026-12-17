@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const COMMANDS = ["status", "savings", "settings", "recall", "review-diff", "review-verify", "router", "doctor", "help"];
+const COMMANDS = ["status", "savings", "settings", "recall", "review-diff", "review-verify", "router", "run", "map", "impact", "doctor", "help"];
 
 function usage() {
   return [
@@ -19,6 +19,9 @@ function usage() {
     "  savings             Savings stats (session with --session <id>, else lifetime)",
     "  settings            --show | --set <key> <value>",
     "  recall <query>      Search prior session transcripts (see: tokensaver recall --help)",
+    "  run                 Filter terminal output from stdin, e.g. npm test 2>&1 | tokensaver run",
+    "  map                 Project structure, symbols and npm commands",
+    "  impact <paths...>   Affected files and candidate tests",
     "  review-diff         Print the diff bundle for code review [--base <ref>] [--meta]",
     "  review-verify       Verify review findings' file:line citations [findings-file|stdin]",
     "  router              Loopback router: activate [preset] | deactivate | status | daemon",
@@ -220,6 +223,17 @@ async function main() {
       // settings-helper reads process.argv — splice ours in
       process.argv = [process.argv[0], process.argv[1], ...rest];
       return cmdSettings(rest);
+    case "map":
+    case "impact": {
+      if ((cmd === "impact") !== Boolean(rest.length)) throw Error("Use map or impact <paths...>");
+      const { projectReport } = await import("../src/lib/project.mjs");
+      return console.log(await projectReport(process.cwd(), cmd === "impact" ? rest : undefined));
+    }
+    case "run": {
+      if (rest.length) throw Error("Pipe terminal output to tokensaver run on stdin.");
+      const { filterStdin } = await import("../src/tools/run.mjs");
+      return filterStdin();
+    }
     case "recall":
       return cmdRecall(rest);
     case "review-diff":

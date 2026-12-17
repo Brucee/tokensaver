@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { tokensaverHome } from "./config.mjs";
 
 const CHECK_TTL_MS = 24 * 60 * 60 * 1000; // refresh at most once a day
+const NOTIFY_EVERY_MS = 3 * 24 * 60 * 60 * 1000; // remind at most every 3 days
 const FETCH_TIMEOUT_MS = 4000;
 const REPO = process.env.TOKENSAVER_REPO ?? "Brucee/tokensaver";
 const MANIFEST_URL = `https://raw.githubusercontent.com/${REPO}/main/.claude-plugin/plugin.json`;
@@ -37,9 +38,10 @@ export function isNewerVersion(remote, local) {
   return false;
 }
 
-// Returns a tip string when the cache says a newer version exists, else
-// undefined. When the cache is stale (or absent), spawns a detached refresh
-// so the NEXT session sees fresh data — this call never does network I/O.
+// Returns { context, message } when the cache says a newer version exists and
+// the last reminder is older than NOTIFY_EVERY_MS (recorded in the cache as
+// notifiedAt), else undefined. When the cache is stale (or absent), spawns a
+// detached refresh so the NEXT session sees fresh data — no network I/O here.
 const UPDATE_COMMANDS = {
   claude: "claude plugin marketplace update tokensaver-marketplace && claude plugin update tokensaver@tokensaver-marketplace -y",
   codex: "codex plugin marketplace upgrade tokensaver-marketplace && codex plugin add tokensaver@tokensaver-marketplace",
@@ -53,11 +55,18 @@ export function updateAvailableTip(pluginRoot, { now = Date.now(), hostName = "c
   if (!cache?.checkedAt || now - cache.checkedAt > CHECK_TTL_MS) spawnRefresh();
   const local = localVersion(pluginRoot);
   if (!isNewerVersion(cache?.latestVersion, local)) return undefined;
+  if (cache.notifiedAt && now - cache.notifiedAt < NOTIFY_EVERY_MS) return undefined;
+  try {
+    writeFileSync(updateCheckPath(), JSON.stringify({ ...cache, notifiedAt: now }));
+  } catch {}
   const cmd = UPDATE_COMMANDS[hostName] ?? UPDATE_COMMANDS.claude;
-  return (
-    `tokenSaver update available: v${cache.latestVersion} (installed v${local}). ` +
-    `Tell the user they can update with the /tokensaver:update command, or \`${cmd}\` — a session restart is required afterwards.`
-  );
+  const update = hostName === "codex" ? `\`${cmd}\`` : `/tokensaver:update`;
+  return {
+    context:
+      `tokenSaver update available: v${cache.latestVersion} (installed v${local}). ` +
+      `Tell the user they can update with the /tokensaver:update command, or \`${cmd}\` — a session restart is required afterwards.`,
+    message: `tokenSaver v${cache.latestVersion} is available (installed v${local}): run ${update}, then restart the session.`,
+  };
 }
 
 function spawnRefresh() {
@@ -80,7 +89,11 @@ export async function refreshUpdateCheck({ url = MANIFEST_URL } = {}) {
     const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (res.ok) latest = (await res.json())?.version ?? null;
   } catch {}
-  const data = { checkedAt: Date.now(), latestVersion: latest };
+  let notifiedAt;
+  try {
+    notifiedAt = JSON.parse(readFileSync(updateCheckPath(), "utf8")).notifiedAt;
+  } catch {}
+  const data = { checkedAt: Date.now(), latestVersion: latest, ...(notifiedAt ? { notifiedAt } : {}) };
   try {
     mkdirSync(tokensaverHome(), { recursive: true });
     writeFileSync(updateCheckPath(), JSON.stringify(data));

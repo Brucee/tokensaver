@@ -13,11 +13,16 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, extname, join, relative, resolve, isAbsolute } from "node:path";
 import { globBase, globToRegex, isGlobPattern } from "../lib/glob.mjs";
 import { normalizePath, resolveSessionPath } from "../lib/paths.mjs";
-import { truncateLine } from "../lib/lineio.mjs";
+import { truncateLine, matchWindows } from "../lib/lineio.mjs";
 import { mcpText, mcpError } from "../lib/errors.mjs";
-import { skeletonize, canSkeletonize } from "../lib/skeleton.mjs";
+import { skeletonize, matchHeaders, symbolMatches, canSkeletonize } from "../lib/skeleton.mjs";
+import { snapshotRead, forgetSnapshot } from "../lib/read-snapshot.mjs";
+import { blockFolder } from "../lib/repeated-blocks.mjs";
+import { semanticRank } from "../lib/semantic.mjs";
+import { structuredSummary } from "../lib/structured-summary.mjs";
+import { budgetText } from "../lib/token-budget.mjs";
 import { Script } from "node:vm";
-import { loadSettings } from "../lib/config.mjs";
+import { loadSettings, projectBudget } from "../lib/config.mjs";
 import { createGitIgnoreFilter } from "../lib/git-ignore.mjs";
 import { buildImportGraph, TSJS_EXT } from "../lib/import-graph.mjs";
 
@@ -90,12 +95,13 @@ function displayPath(cwd, abs) {
 
 // ---------- file walking ----------
 
-function* walk(dir, { includeDirs = false, ignored = () => false } = {}) {
+export function* walk(dir, { includeDirs = false, ignored = () => false, onError } = {}) {
   if (ignored(dir, true)) return;
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return;
   }
   for (const e of entries) {
@@ -104,9 +110,10 @@ function* walk(dir, { includeDirs = false, ignored = () => false } = {}) {
     if (ignored(p, e.isDirectory())) continue;
     if (e.isDirectory()) {
       if (includeDirs) yield p;
-      yield* walk(p, { includeDirs, ignored });
+      yield* walk(p, { includeDirs, ignored, onError });
     } else if (e.isFile()) {
-      yield p;
+      // Literal paths use forward slashes too. Use one key for mixed searches.
+      yield normalizePath(p);
     }
   }
 }
@@ -189,7 +196,8 @@ function findMatches(text, regex) {
         lo = mid + 1;
       } else hi = mid - 1;
     }
-    matches.push({ start: m.index, end, lineStart: startLine, lineEnd: endLine });
+    matches.push({ start: m.index, end, lineStart: startLine, lineEnd: endLine,
+      startColumn: m.index - offsets[startLine - 1], endColumn: end - offsets[endLine - 1] });
     if (m.index === regex.lastIndex) regex.lastIndex++;
   }
   return matches;
@@ -200,30 +208,42 @@ function findMatches(text, regex) {
 const MATCH_SCRIPT = new Script(`(${findMatches.toString()})(text, new RegExp(pattern, flags))`);
 
 // Merge overlapping match windows + context into display blocks.
-function mergeBlocks(matches, lines, before, after) {
+// Input is in source order. Merge overlaps before numbering or truncating.
+function mergeBlocks(ranges) {
   const blocks = [];
-  for (const m of matches) {
-    const start = Math.max(1, m.lineStart - before);
-    const end = Math.min(lines.length, m.lineEnd + after);
+  for (const { start, end } of ranges) {
+    if (end < start) continue;
     const last = blocks[blocks.length - 1];
-    if (last && start <= last.end + 1) {
-      last.end = Math.max(last.end, end);
-      last.matchStarts.push(m.lineStart);
-    } else {
-      blocks.push({ start, end, matchStarts: [m.lineStart] });
-    }
+    if (last && start <= last.end + 1) last.end = Math.max(last.end, end);
+    else blocks.push({ start, end });
   }
   return blocks;
 }
 
-function renderBlocks(lines, blocks, { maxLineLength }) {
+function renderBlocks(lines, blocks, { maxLineLength, matches = [] }) {
+  const focuses = new Map();
+  function focus(n, start, end) {
+    if (!lines[n - 1] || lines[n - 1].length + String(n).length + 1 <= maxLineLength) return;
+    if (!focuses.has(n)) focuses.set(n, []);
+    focuses.get(n).push({ start, end });
+  }
+  for (const m of matches) {
+    if (m.focusLine || m.lineStart === m.lineEnd) {
+      focus(m.focusLine ?? m.lineStart, m.startColumn, m.endColumn);
+    } else {
+      focus(m.lineStart, m.startColumn, lines[m.lineStart - 1].length);
+      focus(m.lineEnd, 0, m.endColumn);
+    }
+  }
   const out = [];
   for (const b of blocks) {
     for (let i = b.start; i <= b.end; i++) {
       let line = lines[i - 1];
       if (line.endsWith("\r")) line = line.slice(0, -1);
-      const numbered = i + ":" + line;
-      out.push(truncateLine(numbered, maxLineLength));
+      const prefix = i + ":";
+      const spans = focuses.get(i);
+      out.push(spans ? prefix + matchWindows(line, Math.max(1, maxLineLength - prefix.length), spans)
+        : truncateLine(prefix + line, maxLineLength));
     }
   }
   return out.join("\n");
@@ -272,7 +292,11 @@ function summarizeTsFile(text, maxLineLength) {
 
 function renderFileTag(entry, cwd) {
   const path = xmlEscape(displayPath(cwd, entry.absPath));
-  const meta = entry.meta
+  if (entry.compact && !entry.capState) {
+    if (entry.readOutcome?.type === "unchanged") return `<file path="${path}" status="unchanged" />`;
+    if (entry.countOnly && entry.matchCount != null) return `<file path="${path}" total-matches="${entry.matchCount}" />`;
+  }
+  const meta = entry.meta && (!entry.compact || entry.readOutcome)
     ? ` size="${fmtSize(entry.meta.sizeInBytes)}" modified="${fmtModified(entry.meta.modifiedAt)}"`
     : "";
   const open = `<file path="${path}"${meta}`;
@@ -372,16 +396,82 @@ function cutAtLineBoundary(content, budget) {
 
 // ---------- main ----------
 
-export async function runSearch(args, { cwd: sessionCwd } = {}) {
+async function searchBatch(args, context, max) {
+  const { queries, ...shared } = args;
+  if (!Array.isArray(queries) || !queries.length || queries.length > 8 ||
+      queries.some((q) => !q || typeof q !== "object" || Array.isArray(q) || "queries" in q || "cwd" in q)) {
+    return mcpError("Supply 1–8 Search objects with one shared cwd.", "SEARCH_BAD_ARGS");
+  }
+  const texts = [];
+  let failed = false;
+  const allowance = Math.max(64, Math.floor(max / queries.length) - 16);
+  if (max < 80 * queries.length) return mcpError("Allow 80 tokens or more per query.", "SEARCH_BAD_ARGS");
+  for (const [i, query] of queries.entries()) {
+    let output;
+    try {
+      output = await runSearch({ ...shared, ...query, max_tokens: Math.min(query.max_tokens ?? allowance, allowance) }, context);
+    } catch (e) {
+      output = mcpError(e.message, "SEARCH_FAILED");
+    }
+    const error = output.isError || output.content.length !== 1;
+    if (error) failed = true;
+    const body = output.content.length === 1 ? output.content[0].text : "Read image attachments in a separate Search.";
+    texts.push(`[query ${i + 1}${error ? " error" : ""}]\n${body}`);
+  }
+  const combined = texts.join("\n");
+  const response = await budgetText(combined, max);
+  if (combined !== response) for (const text of texts) forgetSnapshot(text);
+  return failed ? mcpError(response, "SEARCH_BATCH_PARTIAL") : mcpText(response);
+}
+
+export async function runSearch(args, context = {}) {
+  const max = args.max_tokens ?? projectBudget(args.cwd ?? context.cwd ?? process.cwd()).search;
+  if (!Number.isInteger(max) || max < 64 || max > CAP_TOKENS_MAX)
+    return mcpError("max_tokens must be between 64 and 150000.", "SEARCH_BAD_ARGS");
+  if (args.queries !== undefined) return searchBatch(args, context, Math.min(max, envCap() / (TOKEN_TO_CHARS * CHARS_PER_TOKEN)));
+  const result = await search(args, context);
+  if (!result.isError && result.content[0]?.type === "text") {
+    const original = result.content[0].text;
+    const clipped = await budgetText(original, Math.min(max, envCap() / (TOKEN_TO_CHARS * CHARS_PER_TOKEN)));
+    if (clipped !== original) {
+      forgetSnapshot(original);
+      return mcpText(clipped);
+    }
+  }
+  return result;
+}
+
+async function search(args, { cwd: sessionCwd, contextId } = {}) {
   if (loadSettings().enabled === false) return mcpError("tokenSaver is disabled in settings.", "TOKENSAVER_DISABLED");
   const cwd = resolve(args.cwd ?? sessionCwd ?? process.cwd());
   const ignored = args.include_ignored ? () => false : createGitIgnoreFilter(cwd);
   const startedAt = new Date();
   const diagnostics = [];
-  if (!args.content_regex && !args.file_glob_patterns && !args.type) {
-    return mcpError("Error: Provide content_regex, file_glob_patterns, or type parameter.", "SEARCH_BAD_ARGS");
+  const symbol = args.symbol;
+  if (symbol != null && (typeof symbol !== "string" || !symbol.trim() || args.content_regex)) {
+    return mcpError("Provide a non-empty symbol name without content_regex.", "SEARCH_BAD_ARGS");
+  }
+  if (args.semantic != null && (typeof args.semantic !== "string" || !args.semantic.trim() ||
+      args.semantic.length > 500 || symbol || args.content_regex || args.output_mode && args.output_mode !== "file_paths_with_content")) {
+    return mcpError("Use semantic alone with a short question in content mode.", "SEARCH_BAD_ARGS");
+  }
+  const rank = args.semantic ? semanticRank(args.semantic) : null;
+  const filtering = !!(args.content_regex || symbol || rank);
+  if (!filtering && !args.file_glob_patterns && !args.type) {
+    return mcpError("Error: Provide symbol, content_regex, file_glob_patterns, or type parameter.", "SEARCH_BAD_ARGS");
   }
 
+  const compact = args.compact !== false;
+  const page = args.page_lines;
+  if (page != null && (!Number.isInteger(page) || page <= 0 || page > 500 || filtering || args.summary || args.lines_per_file != null)) {
+    return mcpError("page_lines requires a plain read and a page size from 1 to 500.", "SEARCH_BAD_ARGS");
+  }
+  if (args.smart_context && !symbol) return mcpError("smart_context requires symbol.", "SEARCH_BAD_ARGS");
+  if (args.snapshot && args.snapshot !== "off" && (rank || args.if_modified_since ||
+      args.deduplicate || args.smart_context || page || args.list_importers || args.file_limit != null ||
+      (args.output_mode && args.output_mode !== "file_paths_with_content"))) {
+    return mcpError("Snapshots require a complete read, symbol, regex or summary view.", "SEARCH_BAD_ARGS");
+  }
   const outputMode = args.output_mode ?? "file_paths_with_content";
   const maxLineLength = args.max_line_length === 0 ? Infinity : (args.max_line_length ?? DEFAULT_MAX_LINE);
   const linesPerFile = args.lines_per_file === 0 ? Infinity : (args.lines_per_file ?? DEFAULT_LINES_PER_FILE);
@@ -435,7 +525,7 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
       continue;
     }
     if (ex.dir) {
-      if (regex || isTextMode) {
+      if (filtering || isTextMode) {
         for (const f of walk(ex.dir, { ignored })) {
           if (typeExtension && extname(f).toLowerCase() !== typeExtension) continue;
           if (!fileEntries.has(f)) fileEntries.set(f, { absPath: f, ranges: [] });
@@ -453,6 +543,14 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
 
   let files = [...fileEntries.values()];
   files.sort((a, b) => a.absPath.localeCompare(b.absPath));
+  // Leave space for later files in broad searches. Explicit limits take priority.
+  const adapt = compact && regex && isTextMode && files.length >= 12 &&
+    args.lines_per_file == null && args.file_limit == null;
+  const hitLimit = adapt
+    ? Math.max(8, Math.min(60, Math.floor(envCap() * CONTENT_BUDGET_FRACTION / Math.min(files.length, 30) / 80)))
+    : linesPerFile;
+  let completeRead = true;
+  const fold = args.deduplicate && compact && !filtering && !args.summary ? blockFolder() : null;
 
   // The import graph scans the whole project, not just the matched files.
   const importers = args.list_importers && isTextMode
@@ -465,32 +563,44 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
   let countedEntries = 0;
   let matchedFiles = 0;
   let stoppedAtBudget = false;
+  let unchangedCount = 0, firstUnchanged;
+  let unsupported = 0;
+  const ranked = [];
+  const top = Math.max(1, Math.min(50, args.file_limit ?? 8));
 
   for (const f of files) {
     while (countedEntries < entries.length) {
       const counted = entries[countedEntries++];
       renderedChars += renderFileTag(counted, cwd).length;
-      if (!regex || counted.matchCount > 0) matchedFiles++;
+      if (!filtering || counted.matchCount > 0) matchedFiles++;
     }
     if (isTextMode && renderedChars >= envCap() * CONTENT_BUDGET_FRACTION) {
       stoppedAtBudget = true;
       break;
     }
-    if (args.file_limit != null && matchedFiles >= args.file_limit) break;
+    if (!rank && args.file_limit != null && matchedFiles >= args.file_limit) break;
     const abs = f.absPath;
     const ext = extname(abs).toLowerCase();
-    const entry = { absPath: abs };
+    if ((symbol || rank) && !canSkeletonize(abs)) {
+      unsupported++;
+      continue;
+    }
+    const entry = { absPath: abs, compact, countOnly: outputMode === "file_paths_with_match_count" };
     try {
       const st = statSync(abs);
       entry.meta = { sizeInBytes: st.size, modifiedAt: st.mtime };
     } catch {}
-    if (!isTextMode && !regex) {
+    if (!isTextMode && !filtering) {
       entries.push({ ...entry, content: "" });
       continue;
     }
     if (modifiedSince && entry.meta && entry.meta.modifiedAt <= modifiedSince) {
       entry.readOutcome = { type: "unchanged" };
-      entries.push(entry);
+      if (compact && outputMode !== "file_paths_only") {
+        firstUnchanged ??= entry;
+        unchangedCount++;
+        if (!filtering) matchedFiles++;
+      } else entries.push(entry);
       continue;
     }
     if (entry.meta?.sizeInBytes > MAX_FILE_BYTES) {
@@ -499,7 +609,7 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
       continue;
     }
     const imgType = IMAGE_TYPES[ext];
-    if (imgType && !args.content_regex) {
+    if (imgType && !filtering) {
       try {
         const data = readFileSync(abs);
         if (imageBlocks.length >= 4 || imageBytes + data.length > MAX_IMAGE_BYTES) throw new Error("Image attachment budget exceeded (4 images / 8 MiB per call).");
@@ -534,24 +644,35 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
     const lines = text.split("\n");
     const lastDocLine = lines.length && lines[lines.length - 1] === "" ? lines.length - 1 : lines.length;
 
-    if (!regex) {
+    if (!filtering) {
       // Read mode: whole file or #line-range slices.
+      if (!args.summary && lines.some((line, i) => line.length + String(i + 1).length + 1 > maxLineLength)) completeRead = false;
       let content;
-      if (f.ranges.length > 0) {
-        const parts = [];
-        for (const r of f.ranges) {
-          const s = Math.max(1, r.startLine);
-          const e = r.endLine == null ? lastDocLine : Math.min(r.endLine, lastDocLine);
-          for (let i = s; i <= e; i++) parts.push(truncateLine(i + ":" + lines[i - 1], maxLineLength));
+      if (page != null) {
+        if (f.ranges.length > 1) return mcpError("Use one range per paged file.", "SEARCH_BAD_ARGS");
+        const start = Math.max(1, f.ranges[0]?.startLine ?? 1);
+        const last = Math.min(f.ranges[0]?.endLine ?? lastDocLine, lastDocLine);
+        const end = Math.min(last, start + page - 1);
+        content = renderBlocks(lines, [{ start, end }], { maxLineLength });
+        if (end < last) {
+          const next = displayPath(cwd, abs) + "#" + (end + 1) + "-" + last;
+          content += "\n[next " + JSON.stringify(next) + "]";
         }
-        content = parts.join("\n");
+      } else if (f.ranges.length > 0) {
+        const ranges = f.ranges.map((r) => ({
+          start: Math.max(1, r.startLine),
+          end: Math.min(r.endLine ?? lastDocLine, lastDocLine),
+        })).sort((a, b) => a.start - b.start);
+        content = renderBlocks(lines, mergeBlocks(ranges), { maxLineLength });
       } else if (args.summary === true) {
-        content = (await skeletonize(abs, text)) ?? (TSJS_EXT.has(ext) ? summarizeTsFile(text, maxLineLength) : undefined);
+        content = (await structuredSummary(ext, text)) ??
+          (await skeletonize(abs, text)) ?? (TSJS_EXT.has(ext) ? summarizeTsFile(text, maxLineLength) : undefined);
         if (content == null) {
           // A parsed file with nothing to fold is its own skeleton; without a
           // grammar there is no outline, and a summary must not cost a full read.
           const head = canSkeletonize(abs) ? Math.min(lastDocLine, linesPerFile) : Math.min(lastDocLine, linesPerFile, SUMMARY_HEAD_LINES);
           content = lines.slice(0, head).map((l, i) => truncateLine(i + 1 + ":" + l, maxLineLength)).join("\n");
+          if (head < lastDocLine) completeRead = false;
           if (head < lastDocLine && !canSkeletonize(abs)) {
             content += `\n[no outline for ${ext || "this file type"}: first ${head} of ${lastDocLine} lines — read a #start-end range for more]`;
           }
@@ -559,8 +680,12 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
       } else {
         const capped = lines.slice(0, Math.min(lastDocLine, linesPerFile));
         content = capped.map((l, i) => truncateLine(i + 1 + ":" + l, maxLineLength)).join("\n");
+        if (capped.length < lastDocLine) {
+          completeRead = false;
+          content += `\n[+${lastDocLine - capped.length} lines from L${capped.length + 1}]`;
+        }
       }
-      entry.content = content;
+      entry.content = fold ? fold(displayPath(cwd, abs), content) : content;
       if (importers) {
         const by = importers.get(normalizePath(abs));
         if (by?.size) {
@@ -571,12 +696,23 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
       continue;
     }
 
-    // Content-regex mode.
+    // Text and symbol searches share range, count, context and output limits.
     let matches;
-    try {
-      matches = MATCH_SCRIPT.runInNewContext({ text, pattern: regex.source, flags: regex.flags }, { timeout: 1000 });
-    } catch (e) {
-      return mcpError(`Search interrupted in ${displayPath(cwd, abs)}: ${e.message}. Simplify content_regex.`, "SEARCH_REGEX_FAILED");
+    if (symbol || rank) {
+      matches = await symbolMatches(abs, text, symbol, {
+        ignoreCase: args.ignore_case, summary: args.summary ?? !!rank, rank, lines,
+      });
+      if (matches == null) {
+        entry.readOutcome = { type: "error", message: "Could not parse file for symbol search." };
+        entries.push(entry);
+        continue;
+      }
+    } else {
+      try {
+        matches = MATCH_SCRIPT.runInNewContext({ text, pattern: regex.source, flags: regex.flags }, { timeout: 1000 });
+      } catch (e) {
+        return mcpError(`Search interrupted in ${displayPath(cwd, abs)}: ${e.message}. Simplify content_regex.`, "SEARCH_REGEX_FAILED");
+      }
     }
     const ranged = f.ranges.length
       ? matches.filter((m) => f.ranges.some((r) => m.lineStart <= (r.endLine ?? Infinity) && m.lineEnd >= r.startLine))
@@ -598,17 +734,35 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
     }
     if (ranged.length === 0) continue;
     entry.matchCount = ranged.length;
-    const shown = ranged.slice(0, linesPerFile);
-    const blocks = mergeBlocks(shown, lines, before, after);
-    let content = renderBlocks(lines, blocks, { maxLineLength });
-    if (ranged.length > shown.length) {
+    if (rank) {
+      ranged.sort((a, b) => b.score - a.score || a.lineStart - b.lineStart);
+      entry.score = ranged[0].score;
+    }
+    const shown = ranged.slice(0, rank && args.lines_per_file == null ? 3 : hitLimit);
+    if (rank) shown.sort((a, b) => a.lineStart - b.lineStart);
+    const ranges = shown.map((m) => ({
+      start: Math.max(1, m.lineStart - before),
+      end: Math.min(lines.length, m.lineEnd + after),
+    }));
+    if (!symbol && !rank && compact && args.summary === true) {
+      const headers = await matchHeaders(abs, text, shown);
+      for (const h of headers) ranges.push({ start: h.lineStart, end: h.lineEnd });
+      if (headers.length) ranges.sort((a, b) => a.start - b.start);
+    }
+    let content = renderBlocks(lines, mergeBlocks(ranges), { maxLineLength, matches: shown });
+    if (ranged.length > shown.length || content.includes("[⋯")) completeRead = false;
+    if (rank && ranged.length > shown.length) {
+      content += `\n[+${ranged.length - shown.length} lower-ranked declarations]`;
+    } else if (ranged.length > shown.length && compact) {
+      content += `\n[+${ranged.length - shown.length} from L${ranged[shown.length].lineStart}]`;
+    } else if (ranged.length > shown.length) {
       const rest = ranged.slice(shown.length);
       const startLines = [...new Set(rest.map((m) => m.lineStart))];
       const first = startLines.slice(0, TRUNC_NOTE_LINE_LIMIT).join(", ");
       const more = startLines.length > TRUNC_NOTE_LINE_LIMIT ? `, +${startLines.length - TRUNC_NOTE_LINE_LIMIT} more` : "";
       content += `\n[${rest.length} more matches truncated by lines_per_file limit; match lines: ${first}${more}]`;
     }
-    if (args.summary === true) {
+    if (!symbol && !rank && !compact && args.summary === true) {
       const skel = (await skeletonize(abs, text)) ?? (TSJS_EXT.has(ext) ? summarizeTsFile(text, maxLineLength) : null);
       if (skel != null) content = skel + "\n--- Matches ---\n" + content;
     }
@@ -619,19 +773,27 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
         entry.suffix = "--- Imported by ---\n" + [...by].map((p) => displayPath(cwd, p)).join("\n");
       }
     }
-    entries.push(entry);
+    if (rank) {
+      ranked.push(entry);
+      ranked.sort((a, b) => b.score - a.score || a.absPath.localeCompare(b.absPath));
+      if (ranked.length > top) ranked.pop();
+    } else entries.push(entry);
   }
 
+  if (rank) entries.unshift(...ranked);
   // Assemble envelope.
   const parts = [`<cwd path="${xmlEscape(cwd)}" />`];
+  if (unsupported) diagnostics.push(`${unsupported} file(s) skipped without symbol grammar.`);
+  if (unchangedCount === 1) parts.push(renderFileTag(firstUnchanged, cwd));
+  if (unchangedCount > 1) parts.push(`<unchanged count="${unchangedCount}" />`);
   let contentCapped = false;
   if (outputMode === "file_paths_only") {
-    const paths = entries.filter((e) => !regex || e.matchCount > 0).map((e) => displayPath(cwd, e.absPath));
-    if (regex) {
+    const paths = entries.filter((e) => !filtering || e.matchCount > 0).map((e) => displayPath(cwd, e.absPath));
+    if (filtering) {
       const skipped = entries.filter((e) => e.readOutcome);
       if (skipped.length) diagnostics.push(`${skipped.length} file(s) not searched (unreadable or unchanged); no match result is available for them.`);
     }
-    if (!regex && !typeExtension) for (const d of matchedDirs) paths.push(displayPath(cwd, d) + "/");
+    if (!filtering && !typeExtension) for (const d of matchedDirs) paths.push(displayPath(cwd, d) + "/");
     for (const d of dirListings) {
       try {
         for (const name of readdirSync(d)) {
@@ -657,6 +819,13 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
   } else {
     contentCapped = enforceCap(entries, cwd, diagnostics, stoppedAtBudget);
     for (const e of entries) parts.push(renderFileTag(e, cwd));
+    if (args.smart_context && entries.some((e) => e.matchCount)) {
+      const { runInspect } = await import("./inspect.mjs");
+      const related = await runInspect({ symbol, cwd, summary: true, max_tokens: 950 }, {
+        relatedOnly: true, definitions: new Set(entries.filter((e) => e.matchCount).map((e) => e.absPath)),
+      });
+      parts.push(related.content[0].text);
+    }
   }
   // One truncation notice: the cap message already covers unread files.
   if (stoppedAtBudget && !contentCapped) diagnostics.push("Search stopped at the output budget; narrow the query to retrieve remaining files.");
@@ -691,6 +860,22 @@ export async function runSearch(args, { cwd: sessionCwd } = {}) {
     const visible = new Set(entries.filter((e) => !e.capState && text.includes(renderFileTag(e, cwd))).map((e) => e.absPath));
     return { content: [{ type: "text", text }, ...imageBlocks.filter((i) => visible.has(i.absPath)).map((i) => i.block)] };
   }
+  if (isTextMode && !rank && !modifiedSince && !importers && !args.smart_context && !page && !fold &&
+      args.file_limit == null && completeRead && !contentCapped && !stoppedAtBudget &&
+      !diagnostics.length && !notFounds.length && boundedParts.length === parts.length &&
+      boundedParts.at(-1) === parts.at(-1) && entries.length && entries.every((e) => !e.readOutcome) &&
+      (args.snapshot || compact)) {
+    const result = snapshotRead({
+      token: args.snapshot, full: text, header: parts[0], footer: parts.at(-1),
+      numbered: !filtering && !args.summary,
+      scope: [contextId, cwd, patterns, typeExtension, args.include_ignored, compact, linesPerFile, maxLineLength,
+        args.content_regex, symbol, args.summary, args.multiline, args.ignore_case, before, after,
+        entries.map((e) => e.matchCount)],
+      files: entries.map((e) => ({ path: xmlEscape(displayPath(cwd, e.absPath)), content: e.content })),
+    });
+    if (result.length <= envCap()) return mcpText(result);
+    forgetSnapshot(result);
+  }
   return mcpText(text);
 }
 
@@ -701,6 +886,14 @@ export const searchSchema = {
   inputSchema: {
     type: "object",
     properties: {
+      queries: { type: "array", minItems: 1, maxItems: 8, items: { type: "object" } },
+      smart_context: { type: "boolean" },
+      reuse: { type: "boolean" },
+      deduplicate: { type: "boolean" },
+      page_lines: { type: "integer", minimum: 1, maximum: 500 },
+      semantic: { type: "string", minLength: 1, maxLength: 500 },
+      max_tokens: { type: "integer", minimum: 64, maximum: 150000 },
+      symbol: { type: "string", minLength: 1, description: "Exact function, method or class name. Use instead of content_regex. Add summary for headers." },
       content_regex: { type: "string", description: "Regular expression to search file contents." },
       include_ignored: { type: "boolean", description: "Include paths excluded by project .gitignore files. Literal file paths always bypass ignore rules. Default false." },
       file_glob_patterns: {
@@ -718,14 +911,16 @@ export const searchSchema = {
       ignore_case: { type: "boolean", description: "Case insensitive search" },
       type: { type: "string", description: 'File type to search, e.g. "ts", "js", "sql", "txt".' },
       file_limit: { type: "integer", exclusiveMinimum: 0 },
-      lines_per_file: { type: "integer", description: "Omitted = 500, 0 = no per-file cap." },
+      lines_per_file: { type: "integer", description: "Adaptive for broad regex searches, otherwise 500. 0 removes the per-file cap." },
       if_modified_since: { type: "string" },
+      snapshot: { type: "string", description: "Reads, summaries or searches: auto, new, off or a prior snapshot ID for deltas." },
       max_line_length: { type: "integer", description: "Omitted = 1000, 0 = unlimited." },
       multiline: { type: "boolean" },
       cwd: { type: "string" },
+      compact: { type: "boolean", description: "Default true. Set false for full metadata and whole-file outlines with regex." },
       summary: {
         type: "boolean",
-        description: "Return an AST skeleton (imports, signatures, class structure; function bodies folded) instead of full contents — typically ~80% smaller. Works for py/java/rs/php/ts/js/go/c/cpp; other types return only the first 60 lines.",
+        description: "Show file structure or, with content_regex, enclosing declarations for visible matches.",
       },
       list_importers: { type: "boolean" },
     },

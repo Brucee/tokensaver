@@ -31,8 +31,7 @@ const ROTATE_SECONDS = 20;
 
 // Cost heuristic, not a quality threshold (no published one exists): every
 // turn re-reads the whole context from cache, so per-turn cost grows with it.
-// 200K sits below the measured median (215K, REPORT-UTILIZZO.md §5bis); the
-// advice is to compact at a natural breakpoint, not mid-implementation.
+// Give the user time to compact at a natural breakpoint.
 const CONTEXT_WARN_TOKENS = 200_000;
 
 function sessionSegment(stats) {
@@ -45,7 +44,7 @@ function sessionSegment(stats) {
   return (
     `${BRAND} est. ${scope}: ${DIM_GREEN}${money(stats.costSavedInUsd)}${RESET}` +
     ` · ${DIM_GREEN}${compactNumber(stats.tokensSaved)} tokens${RESET}` +
-    ` · ${DIM_GREEN}${durationMs(stats.timeSavedInMs)}${RESET}` +
+    ` · ${DIM_GREEN}${durationMs(stats.timeSavedInMs)} agent time${RESET}` +
     ` · ${DIM_GREEN}${plainCount(stats.callsSaved)} roundtrips${RESET}  `
   );
 }
@@ -54,7 +53,7 @@ function lifetimeSegment(lt) {
   return (
     `${BRAND} lifetime savings: ${DIM_GREEN}${money(lt.costSavedInUsd)}${RESET}` +
     ` · ${DIM_GREEN}${plainCount(lt.callsSaved)} roundtrips${RESET}` +
-    ` · ${DIM_GREEN}~${durationMs(lt.timeSavedInMs)}${RESET}` +
+    ` · ${DIM_GREEN}~${durationMs(lt.timeSavedInMs)} est. agent time${RESET}` +
     ` across ${DIM_GREEN}${lt.sessionCount} sessions${RESET}  `
   );
 }

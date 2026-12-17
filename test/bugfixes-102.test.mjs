@@ -203,11 +203,33 @@ test("updateAvailableTip: newer cached version → tip; same → none", () => {
   const root = join(FIX, "plugin");
   mkdirSync(join(root, ".claude-plugin"), { recursive: true });
   writeFileSync(join(root, ".claude-plugin", "plugin.json"), '{"version":"1.0.3"}');
-  writeFileSync(updateCheckPath(), JSON.stringify({ checkedAt: Date.now(), latestVersion: "1.0.4" }));
-  assert.match(updateAvailableTip(root), /v1\.0\.4.*installed v1\.0\.3/s);
-  assert.match(updateAvailableTip(root), /claude plugin marketplace update/);
-  assert.match(updateAvailableTip(root, { hostName: "codex" }), /codex plugin marketplace upgrade/);
+  const fresh = () => writeFileSync(updateCheckPath(), JSON.stringify({ checkedAt: Date.now(), latestVersion: "1.0.4" }));
+  fresh();
+  const tip = updateAvailableTip(root);
+  assert.match(tip.context, /v1\.0\.4.*installed v1\.0\.3/s);
+  assert.match(tip.context, /claude plugin marketplace update/);
+  assert.match(tip.message, /v1\.0\.4.*\/tokensaver:update/);
+  fresh();
+  assert.match(updateAvailableTip(root, { hostName: "codex" }).context, /codex plugin marketplace upgrade/);
   writeFileSync(updateCheckPath(), JSON.stringify({ checkedAt: Date.now(), latestVersion: "1.0.3" }));
   assert.equal(updateAvailableTip(root), undefined);
+  delete process.env.TOKENSAVER_HOME;
+});
+
+test("updateAvailableTip: reminds at most every 3 days", () => {
+  const home = join(FIX, "home-notify");
+  process.env.TOKENSAVER_HOME = home;
+  mkdirSync(home, { recursive: true });
+  const root = join(FIX, "plugin");
+  mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(root, ".claude-plugin", "plugin.json"), '{"version":"1.0.3"}');
+  const day = 24 * 60 * 60 * 1000;
+  const t0 = Date.now() + 10 * day; // checkedAt kept fresh so no refresh is spawned
+  const cache = (checkedAt) => writeFileSync(updateCheckPath(), JSON.stringify({ ...JSON.parse(readFileSync(updateCheckPath(), "utf8")), checkedAt }));
+  writeFileSync(updateCheckPath(), JSON.stringify({ checkedAt: t0, latestVersion: "1.0.4" }));
+  assert.ok(updateAvailableTip(root, { now: t0 }));
+  assert.equal(updateAvailableTip(root, { now: t0 + day }), undefined);
+  cache(t0 + 3 * day + 1);
+  assert.ok(updateAvailableTip(root, { now: t0 + 3 * day + 1 }));
   delete process.env.TOKENSAVER_HOME;
 });

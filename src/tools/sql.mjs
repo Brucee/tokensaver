@@ -58,13 +58,14 @@ function formatCsv({ columns, rows, rowCount, truncated, rowCountExact }, maxCol
   return lines.join("\n");
 }
 
-function formatJsonCsv({ columns, rows, rowCount, truncated, rowCountExact }, maxColWidth, maxLineLength) {
+function formatJsonCsv({ columns, rows, rowCount, truncated, rowCountExact }, maxColWidth, maxLineLength, runs = false) {
   const budgeted = rows.map((r) => {
-    const cells = columns.map((c) => truncCell(cellString(r[c]), maxColWidth));
+    const cells = columns.map((c) => runs && r[c] == null ? null : truncCell(cellString(r[c]), maxColWidth));
     if (!maxLineLength) return cells;
     const out = [];
     let used = 0;
     for (const c of cells) {
+      if (c === null) { out.push(null); continue; }
       const room = maxLineLength - used;
       if (room <= 0) { out.push(""); continue; }
       if (c.length <= room) {
@@ -77,12 +78,25 @@ function formatJsonCsv({ columns, rows, rowCount, truncated, rowCountExact }, ma
     }
     return out;
   });
+  if (runs) {
+    // Encode consecutive equal displayed rows only. Preserve order and multiplicity.
+    const groups = [];
+    let last;
+    for (const cells of budgeted) {
+      const key = JSON.stringify(cells);
+      if (key === last) groups.at(-1)[0]++;
+      else groups.push([1, cells]);
+      last = key;
+    }
+    return JSON.stringify({ columns, runs: groups }) + "\n" + rowsFooter(rowCount, rows.length, truncated, rowCountExact);
+  }
   return JSON.stringify({ columns, rows: budgeted }) + "\n" + rowsFooter(rowCount, rows.length, truncated, rowCountExact);
 }
 
 function formatTable({ columns, rows, rowCount, truncated, rowCountExact }, maxColWidth) {
   if (rows.length === 0) {
-    return columns.length > 0 ? `(${columns.join(", ")})\n(0 rows)` : "(0 rows)";
+    const footer = rowsFooter(rowCount, 0, truncated, rowCountExact);
+    return columns.length > 0 ? `(${columns.join(", ")})\n${footer}` : footer;
   }
   const cellRows = rows.map((r) => columns.map((c) => cellString(r[c])));
   const cap = maxColWidth > 0 ? maxColWidth : Infinity;
@@ -101,12 +115,32 @@ function formatTable({ columns, rows, rowCount, truncated, rowCountExact }, maxC
   return [header, sep, ...body, rowsFooter(rowCount, rows.length, truncated, rowCountExact)].join("\n");
 }
 
-function formatResult(result, { format = "csv", maxColWidth = DEFAULT_MAX_COL_WIDTH, maxLineLength = DEFAULT_MAX_LINE_LENGTH }) {
+function renderResult(result, { format = "csv", maxColWidth = DEFAULT_MAX_COL_WIDTH, maxLineLength = DEFAULT_MAX_LINE_LENGTH }) {
   let out;
-  if (format === "json-csv") return formatJsonCsv(result, maxColWidth, maxLineLength);
+  if (format === "json-csv" || format === "compact") return formatJsonCsv(result, maxColWidth, maxLineLength, format === "compact");
   else if (format === "table") out = formatTable(result, maxColWidth);
   else out = formatCsv(result, maxColWidth);
   return maxLineLength ? out.split("\n").map((l) => truncLine(l, maxLineLength)).join("\n") : out;
+}
+
+// Limit whole rows, including JSON arrays and multiline CSV fields. Do not
+// change the SQL or re-execute a query to reduce the size of its response.
+function formatResult(result, opts) {
+  const full = renderResult(result, opts);
+  const limit = opts.maxOutputChars;
+  if (!limit || full.length <= limit || !result.rows.length) return full;
+  const preview = (n) => renderResult({
+    ...result, rows: result.rows.slice(0, n), truncated: true,
+  }, opts);
+  let lo = 0, hi = result.rows.length;
+  let best = preview(0);
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = preview(mid);
+    if (candidate.length > limit) hi = mid;
+    else { lo = mid; best = candidate; }
+  }
+  return best;
 }
 
 // ---------- auto-limit ----------
@@ -477,8 +511,14 @@ export async function runSql(args) {
   const maxRows = args.max_rows ?? DEFAULT_MAX_ROWS;
   const timeoutMs = args.timeout_ms ?? DEFAULT_TIMEOUT_MS;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) return mcpError("timeout_ms must be an integer between 1 and 2147483647.", "SQL_BAD_ARGS");
+  const maxOutputChars = args.max_output_chars ?? 24000;
+  if (!Number.isSafeInteger(maxOutputChars) || maxOutputChars < 0) {
+    return mcpError("max_output_chars must be a nonnegative integer.", "SQL_BAD_ARGS");
+  }
   const opts = {
     format: args.format,
+    maxOutputChars: action === "queries" && args.queries?.length && maxOutputChars
+      ? Math.max(1, Math.floor(maxOutputChars / args.queries.length)) : maxOutputChars,
     maxColWidth: args.max_col_width ?? DEFAULT_MAX_COL_WIDTH,
     maxLineLength: args.max_line_length ?? DEFAULT_MAX_LINE_LENGTH,
   };
@@ -718,7 +758,8 @@ export const sqlSchema = {
       max_rows: { type: "integer" },
       timeout_ms: { type: "integer", minimum: 1, maximum: 2147483647 },
       auto_limit: { type: "boolean" },
-      format: { type: "string", enum: ["csv", "json-csv", "table"] },
+      format: { type: "string", enum: ["csv", "json-csv", "table", "compact"] },
+      max_output_chars: { type: "integer", minimum: 0 },
       max_col_width: { type: "integer" },
       max_line_length: { type: "integer" },
     },

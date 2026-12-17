@@ -56,6 +56,7 @@ export const capabilities = {
   sessionTitle: true,      // UserPromptSubmit sessionTitle output contract
   postCompactDigest: true, // PreCompact/PostCompact + preservedMessages
   router: true,            // ANTHROPIC_BASE_URL loopback daemon
+  userMessage: true,       // hook systemMessage is shown to the user
 };
 
 export default { name, homeDir, legacyHome, normalizeHookInput, hostSettingsFile, toolNames, capabilities, isCodeModeCall };

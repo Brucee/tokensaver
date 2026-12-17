@@ -28,6 +28,39 @@ export function truncateLine(line, max) {
   return line.slice(0, head) + `[${OMIT}${cutStart}-${cutEnd}]` + line.slice(line.length - tail);
 }
 
+// On a long matching line, keep windows around hits instead of its two ends.
+// Bare ellipses are display hints, not Edit wildcards spanning other lines.
+export function matchWindows(line, max, spans) {
+  if (!max || line.length <= max) return line;
+  const windows = [];
+  let left = max;
+  for (const { start, end } of spans) {
+    if (left <= 0) break;
+    const last = windows.at(-1);
+    const from = Math.max(last?.end ?? 0, start);
+    const to = Math.min(line.length, Math.max(start + 1, end));
+    if (to <= from) continue;
+    const stop = Math.min(to, from + left);
+    left -= stop - from;
+    if (last && last.end === from) last.end = stop;
+    else windows.push({ start: from, end: stop });
+  }
+  if (!windows.length) return truncateLine(line, max);
+  const pad = Math.floor(left / (2 * windows.length));
+  let cursor = 0, out = "";
+  for (const w of windows) {
+    let start = Math.max(cursor, w.start - pad);
+    let end = Math.min(line.length, w.end + pad);
+    // Expand a boundary landing inside a UTF-16 surrogate pair.
+    if (start > 0 && /[\uDC00-\uDFFF]/.test(line[start])) start--;
+    if (end < line.length && /[\uDC00-\uDFFF]/.test(line[end])) end++;
+    if (start > cursor) out += "…";
+    out += line.slice(start, end);
+    cursor = end;
+  }
+  return out + (cursor < line.length ? "…" : "");
+}
+
 // Pick a markdown fence that cannot collide with the content.
 export function pickFence(content) {
   if (content.includes("````")) return "`````";

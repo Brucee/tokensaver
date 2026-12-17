@@ -23,7 +23,7 @@ test("MCP stdio: discovery, Search, Edit, SQLite and live settings", { timeout: 
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name).sort(), ["Edit", "Search", "Sql"]);
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["Edit", "Inspect", "Run", "Search", "Sql"]);
     const call = async (name, args) => {
       const result = await client.callTool({ name, arguments: { cwd, ...args } });
       assert.notEqual(result.isError, true, JSON.stringify(result));
@@ -59,3 +59,59 @@ test("MCP stdio: discovery, Search, Edit, SQLite and live settings", { timeout: 
     rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 });
+
+for (const host of ["claude", "codex"]) {
+  test("MCP stdio: compact Search on " + host, { timeout: 15_000 }, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ts-search-host-"));
+    const client = new Client({ name: "search-test", version: "1.0.0" });
+    try {
+      writeFileSync(join(cwd, "example.js"), "function run() {\n  hit();\n}\nfunction other() {}\n");
+      await client.connect(new StdioClientTransport({
+        command: process.execPath, args: [resolve("servers/code-server.mjs")], cwd,
+        env: { ...process.env, TOKENSAVER_HOST: host, TOKENSAVER_HOME: join(cwd, "home") },
+      }));
+      const { tools } = await client.listTools();
+      const schema = tools.find((tool) => tool.name === "Search").inputSchema;
+      assert.equal(schema.properties.compact.type, "boolean");
+      assert.equal(schema.properties.symbol.type, "string");
+      const search = async (args) => {
+        const result = await client.callTool({ name: "Search", arguments: {
+          cwd, file_glob_patterns: ["example.js"], content_regex: "hit", ...args,
+        } });
+        assert.ok(!result.isError, JSON.stringify(result));
+        return result.content[0].text;
+      };
+      assert.match(await search({ output_mode: "file_paths_with_match_count" }), /total-matches="1" \/>/);
+      const short = await search({ summary: true });
+      assert.match(short, /1:function run\(\) \{\n2:  hit/);
+      assert.doesNotMatch(short, /other/);
+      assert.match(await search({ summary: true, compact: false }), /other/);
+      const def = await search({ symbol: "run", content_regex: undefined });
+      assert.match(def, /1:function run\(\) \{\n2:  hit\(\);\n3:\}/);
+      assert.doesNotMatch(def, /other/);
+      const baseline = await search({ snapshot: "new", content_regex: undefined });
+      const id = baseline.match(/<snapshot id="([^"]+)"/)?.[1];
+      assert.ok(id);
+      assert.match(await search({ snapshot: id, content_regex: undefined }), /<changes .*unchanged="1"/);
+      const sql = tools.find((t) => t.name === "Sql").inputSchema.properties;
+      assert.ok(sql.format.enum.includes("compact"));
+      assert.ok(sql.max_output_chars);
+      assert.ok(tools.find((t) => t.name === "Edit").inputSchema.properties.compact);
+      const inspected = await client.callTool({ name: "Inspect", arguments: { cwd, symbol: "run" } });
+      assert.match(inspected.content[0].text, /function run/);
+      const multi = await client.callTool({ name: "Search", arguments: { cwd, queries: [
+        { symbol: "run", smart_context: true }, { content_regex: "other" },
+      ] } });
+      assert.match(multi.content[0].text, /query 1[\s\S]*Callers[\s\S]*query 2[\s\S]*other/);
+      const edit = await client.callTool({ name: "Edit", arguments: { cwd, verify: true,
+        edits: [{ file_path: "example.js", old_string: "hit();", new_string: "changed();" }] } });
+      assert.match(edit.content[0].text, /Verified .*bytes \+ syntax/);
+      const logs = await client.callTool({ name: "Run", arguments: { output: "Error: bad\nError: bad", exit_code: 1 } });
+      assert.match(logs.content[0].text, /exit 1\nError: bad \[×2\]/);
+      assert.ok(schema.properties.semantic && schema.properties.max_tokens);
+    } finally {
+      await client.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+}

@@ -20,8 +20,19 @@ Object.assign(env, {
   CODEX_HOME: join(sandbox, "codex"), TOKENSAVER_HOST: "claude",
   GIT_CEILING_DIRECTORIES: sandbox, GIT_CONFIG_GLOBAL: join(sandbox, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1",
 });
-const files = readdirSync(join(root, "test")).filter((f) => f.endsWith(".test.mjs")).sort();
+let files = readdirSync(join(root, "test")).filter((f) => f.endsWith(".test.mjs")).sort();
 try {
+  if (process.argv[2] === "--affected") {
+    try {
+      const { scanProject, affected } = await import("../src/lib/project.mjs");
+      const plan = affected(await scanProject(root), process.argv.slice(3), path => path.endsWith(".test.mjs"));
+      const selected = files.filter(f => plan.tests.includes("test/" + f));
+      if (!plan.full && selected.length && selected.length === plan.tests.length) {
+        files = selected;
+        console.log("Selected tests", ...files);
+      } else console.log("Full suite", ...plan.reasons);
+    } catch { console.log("Full suite (analysis unavailable)"); }
+  }
   process.exitCode = await new Promise((resolveExit, reject) => {
     const child = spawn(process.execPath, ["--test", "--test-concurrency=1", ...files.map((f) => join(root, "test", f))], {
       cwd: root, env, stdio: "inherit", windowsHide: true,

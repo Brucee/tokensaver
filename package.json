@@ -1,9 +1,12 @@
 {
   "name": "tokensaver",
-  "version": "1.0.13",
-  "description": "tokenSaver — smart search, batch editing, SQL introspection and cost-optimized subagent delegation for Claude Code and Codex",
+  "version": "1.0.14",
+  "description": "Local MCP tools for Claude Code and Codex. Search code, trace dependencies, verify edits, query databases and filter logs.",
   "type": "module",
   "scripts": {
+    "benchmark": "node scripts/benchmark.mjs",
+    "benchmark:e2e": "node scripts/benchmark-e2e.mjs",
+    "test:affected": "node scripts/run-tests.mjs --affected",
     "test": "node scripts/run-tests.mjs"
   },
   "license": "MIT",
@@ -15,11 +18,17 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",
+    "diff": "8.0.4",
+    "gpt-tokenizer": "3.4.0",
     "ignore": "^7.0.12",
     "mysql2": "^3.11.0",
+    "parse5": "7.3.0",
     "pg": "^8.13.0",
     "picomatch": "^4.0.2",
+    "postcss": "8.5.35",
+    "smol-toml": "1.9.1",
     "web-tree-sitter": "0.25.10",
+    "yaml": "2.9.1",
     "zod": "^3.24.0"
   }
 }

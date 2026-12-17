@@ -127,7 +127,7 @@ export function isCheckable(absPath) {
 }
 
 // Returns [{line, column, message}] — empty array when clean or unchecked.
-export async function checkSyntax(absPath, content) {
+export async function checkSyntax(absPath, content, { strict = false } = {}) {
   const ext = absPath.slice(absPath.lastIndexOf(".")).toLowerCase();
   if (NODE_CHECK_EXTS.has(ext)) return nodeCheck(absPath, content);
   const grammar = EXT_LANGUAGE[ext];
@@ -135,6 +135,7 @@ export async function checkSyntax(absPath, content) {
   try {
     const parser = await getParser(); // Parser.init must land before Language.load
     const language = await getLanguage(grammar);
+    if (!language && strict) throw Error("syntax grammar unavailable");
     if (language == null) return [];
     parser.setLanguage(language);
     const tree = parser.parse(content);
@@ -144,6 +145,7 @@ export async function checkSyntax(absPath, content) {
       tree.delete(); // WASM memory is not GC'd — release the tree
     }
   } catch (e) {
+    if (strict) throw e;
     if (process.env.TOKENSAVER_DEBUG_SYNTAX) console.error("syntax check failed:", e);
     return []; // advisory — a broken parser must never fail an edit
   }
