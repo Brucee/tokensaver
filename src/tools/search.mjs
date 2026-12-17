@@ -16,11 +16,12 @@ import { normalizePath, resolveSessionPath } from "../lib/paths.mjs";
 import { truncateLine, matchWindows } from "../lib/lineio.mjs";
 import { mcpText, mcpError } from "../lib/errors.mjs";
 import { skeletonize, matchHeaders, symbolMatches, canSkeletonize } from "../lib/skeleton.mjs";
+import { formatBatch, sparseLines } from "../lib/search-output.mjs";
 import { snapshotRead, forgetSnapshot } from "../lib/read-snapshot.mjs";
 import { blockFolder } from "../lib/repeated-blocks.mjs";
 import { semanticRank } from "../lib/semantic.mjs";
 import { structuredSummary } from "../lib/structured-summary.mjs";
-import { budgetText } from "../lib/token-budget.mjs";
+import { budgetText, shareBudget, tokenCount } from "../lib/token-budget.mjs";
 import { Script } from "node:vm";
 import { loadSettings, projectBudget } from "../lib/config.mjs";
 import { createGitIgnoreFilter } from "../lib/git-ignore.mjs";
@@ -294,7 +295,10 @@ function renderFileTag(entry, cwd) {
   const path = xmlEscape(displayPath(cwd, entry.absPath));
   if (entry.compact && !entry.capState) {
     if (entry.readOutcome?.type === "unchanged") return `<file path="${path}" status="unchanged" />`;
-    if (entry.countOnly && entry.matchCount != null) return `<file path="${path}" total-matches="${entry.matchCount}" />`;
+    if (entry.countOnly && entry.matchCount != null) {
+      if (entry.shortCount) return path.replace(/[\t\r\n]/g, c => "&#" + c.charCodeAt(0) + ";") + "\t" + entry.matchCount;
+      return `<file path="${path}" total-matches="${entry.matchCount}" />`;
+    }
   }
   const meta = entry.meta && (!entry.compact || entry.readOutcome)
     ? ` size="${fmtSize(entry.meta.sizeInBytes)}" modified="${fmtModified(entry.meta.modifiedAt)}"`
@@ -402,46 +406,135 @@ async function searchBatch(args, context, max) {
       queries.some((q) => !q || typeof q !== "object" || Array.isArray(q) || "queries" in q || "cwd" in q)) {
     return mcpError("Supply 1–8 Search objects with one shared cwd.", "SEARCH_BAD_ARGS");
   }
-  const texts = [];
-  let failed = false;
-  const allowance = Math.max(64, Math.floor(max / queries.length) - 16);
   if (max < 80 * queries.length) return mcpError("Allow 80 tokens or more per query.", "SEARCH_BAD_ARGS");
+  const parts = [];
+  let header, footer, failed = false;
   for (const [i, query] of queries.entries()) {
+    const options = adaptiveOptions({ ...shared, ...query }, context.adaptive);
+    const child = { ...context, original: undefined, batchIndex: i };
     let output;
     try {
-      output = await runSearch({ ...shared, ...query, max_tokens: Math.min(query.max_tokens ?? allowance, allowance) }, context);
+      // Direct callers can supply a tighter per-query ceiling.
+      const limit = query.max_tokens;
+      output = limit != null && (!Number.isInteger(limit) || limit < 64 || limit > CAP_TOKENS_MAX)
+        ? mcpError("Invalid query max_tokens.", "SEARCH_BAD_ARGS")
+        : await search(options, child);
     } catch (e) {
       output = mcpError(e.message, "SEARCH_FAILED");
     }
     const error = output.isError || output.content.length !== 1;
     if (error) failed = true;
-    const body = output.content.length === 1 ? output.content[0].text : "Read image attachments in a separate Search.";
-    texts.push(`[query ${i + 1}${error ? " error" : ""}]\n${body}`);
+    const label = "[query " + (i + 1) + (error ? " error" : "") + "]\n";
+    const raw = output.content.length === 1 ? output.content[0].text : "Read image attachments in a separate Search.";
+    const view = !error && context.prepareLines?.(options, raw);
+    let body = view?.text ?? raw;
+    if (!error && shared.compact !== false) {
+      // The first timestamp predates every subsequent read. Never move a
+      // diagnostic or a snapshot ID out of its associated query.
+      body = body.replace(/^<cwd path="[^"\n]*" \/>\n/, row => { header ??= row.trimEnd(); return ""; });
+      body = body.replace(/\n<search_result if_modified_since="[^"\n]+" \/>(?=\n|$)/, row => {
+        footer ??= row.trimStart();
+        return "";
+      });
+    }
+    const part = { label, body, raw, original: child.original ?? raw, view, options, error };
+    if (!error && query.max_tokens != null) {
+      part.body = await budgetText(body, query.max_tokens);
+      if (part.body !== body) part.clipped = context.clipped = true;
+    }
+    parts.push(part);
   }
-  const combined = texts.join("\n");
-  const response = await budgetText(combined, max);
-  if (combined !== response) for (const text of texts) forgetSnapshot(text);
+  const join = () => [header, ...parts.map(p => p.label + p.visible), footer].filter(Boolean).join("\n");
+  formatBatch(parts);
+  context.original = parts.map(p => p.label + p.original).join("\n");
+  const full = join();
+  const ceiling = expandedLimit(max, context);
+  const overflow = Buffer.byteLength(full) > ceiling && await tokenCount(full) > ceiling;
+  if (overflow) {
+    const overhead = await tokenCount([header, ...parts.map(p => p.label), footer].filter(Boolean).join("\n"));
+    const sizes = await Promise.all(parts.map(p => tokenCount(p.body)));
+    const shares = shareBudget(sizes, Math.max(0, max - overhead - 2 * parts.length));
+    for (const [i, p] of parts.entries()) {
+      if (sizes[i] <= shares[i]) continue;
+      p.body = await budgetText(p.body, shares[i]);
+      p.clipped = context.clipped = true;
+    }
+  }
+  // Rebuild references after redistribution. A shortened source cannot
+  // support a later reference even if it was complete on the first pass.
+  if (overflow) formatBatch(parts);
+  const combined = overflow ? join() : full;
+  const response = overflow ? await budgetText(combined, max) : full;
+  if (combined !== response) context.clipped = true;
+  for (const p of parts) {
+    const delivered = !failed && !p.clipped && combined === response;
+    if (!delivered || p.visible !== p.body) forgetSnapshot(p.raw);
+    if (delivered) {
+      p.view?.commit();
+      if (p.folded) context.onBatchFold?.(p.folded);
+    }
+  }
   return failed ? mcpError(response, "SEARCH_BATCH_PARTIAL") : mcpText(response);
 }
 
+function adaptiveOptions(args, adaptive) {
+  if (!adaptive || args.summary != null || args.content_regex || args.symbol || args.semantic ||
+      args.page_lines || args.lines_per_file != null || args.deduplicate || args.compact === false ||
+      args.output_mode || args.file_limit != null || args.list_importers) return args;
+  const patterns = args.file_glob_patterns ?? [];
+  if (patterns.length ? patterns.every(isGlobPattern) : args.type)
+    return { ...args, summary: true, autoOutline: true };
+  return args;
+}
+
+// Expand only if this can deliver a complete result for at most twice
+// the target. An explicit limit and the environment ceiling always win.
+function expandedLimit(target, context) {
+  return context.adaptive ? Math.min(target * 2, context.cap) : target;
+}
+
 export async function runSearch(args, context = {}) {
-  const max = args.max_tokens ?? projectBudget(args.cwd ?? context.cwd ?? process.cwd()).search;
+  const profile = projectBudget(args.cwd ?? context.cwd ?? process.cwd());
+  const cap = envCap() / (TOKEN_TO_CHARS * CHARS_PER_TOKEN);
+  const adaptive = profile.adaptive && args.max_tokens == null;
+  const targeted = args.symbol || args.summary === false || args.file_glob_patterns?.some(p => !isGlobPattern(p));
+  const target = args.queries ? Math.min(6000, 1500 * (args.queries?.length || 1)) : targeted ? 4500 : profile.search;
+  // Learn from recent truncations of this exact request in this context.
+  const learned = Math.min(12000, target * (2 ** (context.previousLimits ?? 0)));
+  const max = args.max_tokens ?? (adaptive ? learned : profile.search);
   if (!Number.isInteger(max) || max < 64 || max > CAP_TOKENS_MAX)
     return mcpError("max_tokens must be between 64 and 150000.", "SEARCH_BAD_ARGS");
-  if (args.queries !== undefined) return searchBatch(args, context, Math.min(max, envCap() / (TOKEN_TO_CHARS * CHARS_PER_TOKEN)));
-  const result = await search(args, context);
-  if (!result.isError && result.content[0]?.type === "text") {
-    const original = result.content[0].text;
-    const clipped = await budgetText(original, Math.min(max, envCap() / (TOKEN_TO_CHARS * CHARS_PER_TOKEN)));
-    if (clipped !== original) {
-      forgetSnapshot(original);
-      return mcpText(clipped);
+  const local = { ...context, cap, adaptive };
+  let result;
+  if (args.queries !== undefined) result = await searchBatch(args, local, Math.min(max, cap));
+  else {
+    const options = adaptiveOptions(args, adaptive);
+    result = await search(options, local);
+    if (!result.isError && result.content[0]?.type === "text") {
+      const original = result.content[0].text;
+      const view = result.content.length === 1 && context.prepareLines?.(options, original);
+      const numbered = view?.text ?? original;
+      const visible = result.content.length === 1 ? sparseLines(numbered,options) : numbered;
+      if (visible !== numbered) forgetSnapshot(original);
+      const limit = Math.min(max, cap);
+      const clipped = await budgetText(visible, limit, expandedLimit(limit, local));
+      if (clipped !== visible) {
+        local.clipped = true;
+        forgetSnapshot(original);
+        result = mcpText(clipped);
+      } else if (view || visible !== original) {
+        local.original ??= original;
+        result.content[0].text = visible;
+        view?.commit();
+      }
     }
   }
+  context.measure?.(local.original, local.clipped);
   return result;
 }
 
-async function search(args, { cwd: sessionCwd, contextId } = {}) {
+async function search(args, context = {}) {
+  const { cwd: sessionCwd, contextId, batchIndex } = context;
   if (loadSettings().enabled === false) return mcpError("tokenSaver is disabled in settings.", "TOKENSAVER_DISABLED");
   const cwd = resolve(args.cwd ?? sessionCwd ?? process.cwd());
   const ignored = args.include_ignored ? () => false : createGitIgnoreFilter(cwd);
@@ -685,6 +778,7 @@ async function search(args, { cwd: sessionCwd, contextId } = {}) {
           content += `\n[+${lastDocLine - capped.length} lines from L${capped.length + 1}]`;
         }
       }
+      if (args.autoOutline) content = "[Adaptive outline, summary:false for full text]\n" + content;
       entry.content = fold ? fold(displayPath(cwd, abs), content) : content;
       if (importers) {
         const by = importers.get(normalizePath(abs));
@@ -787,6 +881,7 @@ async function search(args, { cwd: sessionCwd, contextId } = {}) {
   if (unchangedCount === 1) parts.push(renderFileTag(firstUnchanged, cwd));
   if (unchangedCount > 1) parts.push(`<unchanged count="${unchangedCount}" />`);
   let contentCapped = false;
+  let countRows;
   if (outputMode === "file_paths_only") {
     const paths = entries.filter((e) => !filtering || e.matchCount > 0).map((e) => displayPath(cwd, e.absPath));
     if (filtering) {
@@ -817,8 +912,22 @@ async function search(args, { cwd: sessionCwd, contextId } = {}) {
     if (shown.length === 0) parts.push("<file-list />");
     else parts.push("<file-list>\n" + shown.join("\n") + "\n</file-list>");
   } else {
+    if (compact && outputMode === "file_paths_with_match_count" &&
+        entries.filter(e => e.matchCount != null).length >= 3) {
+      countRows = new Map();
+      for (const e of entries) if (e.matchCount != null) e.shortCount = true;
+    }
     contentCapped = enforceCap(entries, cwd, diagnostics, stoppedAtBudget);
-    for (const e of entries) parts.push(renderFileTag(e, cwd));
+    for (const e of entries) {
+      if (e.shortCount && !e.capState) {
+        if (!countRows.size) {
+          countRows.set(parts.length, null);
+          parts.push("path\tmatches");
+        }
+        countRows.set(parts.length, e);
+      }
+      parts.push(renderFileTag(e, cwd));
+    }
     if (args.smart_context && entries.some((e) => e.matchCount)) {
       const { runInspect } = await import("./inspect.mjs");
       const related = await runInspect({ symbol, cwd, summary: true, max_tokens: 950 }, {
@@ -856,6 +965,14 @@ async function search(args, { cwd: sessionCwd, contextId } = {}) {
     remaining -= part.length + 1;
   }
   const text = boundedParts.join("\n");
+  if (countRows?.size && context.measure && !contentCapped && boundedParts.at(-1) === parts.at(-1)) {
+    // Compare the same visible rows against the former per-file tags.
+    context.original = parts.flatMap((part, i) => {
+      if (!countRows.has(i)) return [part];
+      const entry = countRows.get(i);
+      return entry ? [renderFileTag({ ...entry, shortCount:false }, cwd)] : [];
+    }).join("\n");
+  }
   if (imageBlocks.length > 0) {
     const visible = new Set(entries.filter((e) => !e.capState && text.includes(renderFileTag(e, cwd))).map((e) => e.absPath));
     return { content: [{ type: "text", text }, ...imageBlocks.filter((i) => visible.has(i.absPath)).map((i) => i.block)] };
@@ -868,12 +985,15 @@ async function search(args, { cwd: sessionCwd, contextId } = {}) {
     const result = snapshotRead({
       token: args.snapshot, full: text, header: parts[0], footer: parts.at(-1),
       numbered: !filtering && !args.summary,
-      scope: [contextId, cwd, patterns, typeExtension, args.include_ignored, compact, linesPerFile, maxLineLength,
+      scope: [contextId, batchIndex, cwd, patterns, typeExtension, args.include_ignored, compact, linesPerFile, maxLineLength,
         args.content_regex, symbol, args.summary, args.multiline, args.ignore_case, before, after,
         entries.map((e) => e.matchCount)],
       files: entries.map((e) => ({ path: xmlEscape(displayPath(cwd, e.absPath)), content: e.content })),
     });
-    if (result.length <= envCap()) return mcpText(result);
+    if (result.length <= envCap()) {
+      if (result.includes("<changes since=")) context.original = text;
+      return mcpText(result);
+    }
     forgetSnapshot(result);
   }
   return mcpText(text);
@@ -890,6 +1010,7 @@ export const searchSchema = {
       smart_context: { type: "boolean" },
       reuse: { type: "boolean" },
       deduplicate: { type: "boolean" },
+      sparse_lines: { type: "boolean", description: "Number every tenth line on long plain reads." },
       page_lines: { type: "integer", minimum: 1, maximum: 500 },
       semantic: { type: "string", minLength: 1, maxLength: 500 },
       max_tokens: { type: "integer", minimum: 64, maximum: 150000 },

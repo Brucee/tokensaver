@@ -14,7 +14,7 @@ import { runInspect } from "../src/tools/inspect.mjs";
 
 const server = new McpServer({
   name: "tokensaver-code",
-  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.14",
+  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.15",
 });
 
 // Base directory when the call carries no cwd (the PreToolUse hook does not
@@ -32,16 +32,16 @@ async function sessionCwd() {
 const handle = (name, run) => async (args, extra) => {
   const cwd = args.cwd ? process.cwd() : await sessionCwd();
   const contextId = extra._meta?.["tokensaver/context"] ?? extra.sessionId;
-  return trackedCall(name, run, args, { cwd, contextId });
+  return trackedCall(name, run, args, { cwd, contextId, sessionId: extra._meta?.["tokensaver/session"] });
 };
-const reuse = z.boolean().optional().describe("Fold identical lines only while earlier views remain visible.");
+const reuse = z.boolean().optional().describe("Requires visible prior view.");
 
 // --- Schemas (per MCP SDK zod shape) ---------------------------------------
 
 server.registerTool(
   "Search",
   {
-    description: "Search, read or view images. Combine scope with one of regex, symbol or semantic.",
+    description: "Read files/images or search. Queries inherit options. sparse_lines numbers every tenth line. smart_context adds callers/dependencies/tests.",
     inputSchema: {
       reuse,
       queries: z.array(z.object({
@@ -51,19 +51,20 @@ server.registerTool(
         lines_after: z.number().int().nonnegative().optional(), file_limit: z.number().int().positive().optional(),
         ignore_case: z.boolean().optional(), summary: z.boolean().optional(), smart_context: z.boolean().optional(),
         output_mode: z.enum(["file_paths_only", "file_paths_with_match_count", "file_paths_with_content"]).optional(),
-      }).strict()).min(1).max(8).optional().describe("Shared options outside queries."),
+      }).strict()).min(1).max(8).optional(),
       page_lines: z.number().int().min(1).max(500).optional(),
       deduplicate: z.boolean().optional(),
-      smart_context: z.boolean().optional().describe("Symbol callers, dependencies, tests."),
+      sparse_lines: z.boolean().optional(),
+      smart_context: z.boolean().optional(),
       file_glob_patterns: z
         .array(z.string())
-        .optional().describe("Paths or globs. Literal paths accept #N-M."),
-      semantic: z.string().min(1).max(500).optional().describe("Rank definitions by question."),
+        .optional().describe("Globs or paths[#N-M]."),
+      semantic: z.string().min(1).max(500).optional(),
       max_tokens: z.number().int().min(64).max(150000).optional(),
-      symbol: z.string().min(1).optional().describe("Exact declaration name."),
+      symbol: z.string().min(1).optional(),
       content_regex: z
         .string()
-        .optional().describe("JS regex."),
+        .optional(),
       output_mode: z
         .enum(["file_paths_only", "file_paths_with_match_count", "file_paths_with_content"])
         .optional(),
@@ -79,15 +80,15 @@ server.registerTool(
         .optional(),
       lines_per_file: z
         .number()
-        .optional().describe("0 unlimited."),
-      snapshot: z.string().optional().describe("auto or ID only with previous complete view visible. After compaction use new."),
-      if_modified_since: z.string().optional().describe("Complete repeat only, without snapshot."),
-      max_line_length: z.number().optional().describe("0 unlimited."),
+        .optional(),
+      snapshot: z.string().optional().describe("auto/ID requires visible baseline. Reset: new."),
+      if_modified_since: z.string().optional().describe("Complete repeats only."),
+      max_line_length: z.number().optional(),
       multiline: z.boolean().optional(),
-      cwd: z.string().optional().describe("Absolute project root."),
+      cwd: z.string().optional(),
       compact: z.boolean().optional(),
-      summary: z.boolean().optional().describe("Outline, enclosing declarations or data preview."),
-      list_importers: z.boolean().optional().describe("JS/TS."),
+      summary: z.boolean().optional(),
+      list_importers: z.boolean().optional(),
     },
   },
   handle("Search", runSearch),
@@ -96,7 +97,7 @@ server.registerTool(
 server.registerTool(
   "Inspect",
   {
-    description: "Choose symbol (definition and references), project (map), changed_files (impact and tests) or stats (repeats). Links are heuristic.",
+    description: "One of symbol, project, changed_files (impact/tests), stats. Heuristic links.",
     inputSchema: {
       cwd: z.string().optional(), symbol: z.string().min(1).max(200).optional(),
       project: z.boolean().optional(), stats: z.boolean().optional(), reuse,
@@ -111,17 +112,17 @@ server.registerTool(
 server.registerTool(
   "Edit",
   {
-    description: "Batch replacements. Omit old_string to create, overwrite to replace whole files.",
+    description: "Omit old_string to create. impact lists tests.",
     inputSchema: {
-      impact: z.boolean().optional().describe("Include affected files and tests."),
-      verify: z.boolean().optional().describe("Read back and check syntax. Failures leave writes on disk."),
+      impact: z.boolean().optional(),
+      verify: z.boolean().optional().describe("Bytes + syntax. No rollback."),
       compact: z.boolean().optional(),
       cwd: z.string().optional(),
       edits: z
         .array(
           z.object({
-            file_path: z.string().describe("Path with optional #line or notebook #cell."),
-            old_string: z.string().optional().describe("Unique text. Supports /* ... */ elision."),
+            file_path: z.string().describe("Path[#line or #cell]."),
+            old_string: z.string().optional().describe("Unique or /* ... */."),
             new_string: z.string(),
             overwrite: z.boolean().optional(),
             replace_all: z.boolean().optional(),
@@ -138,14 +139,14 @@ server.registerTool(
 server.registerTool(
   "Sql",
   {
-    description: "Inspect or query databases. Use supplied connections only. Never search for credentials.",
+    description: "Use supplied connections only. Never seek credentials.",
     inputSchema: {
       cwd: z.string().optional(),
       action: z
         .enum(["tables", "table", "functions", "function", "enums", "types", "relationships", "search", "lint", "query", "queries", "connect"]),
       name: z
         .union([z.string(), z.array(z.string())])
-        .optional().describe("Object name or search keywords."),
+        .optional(),
       prefix: z.string().optional(),
       sql: z.string().optional(),
       queries: z
@@ -158,9 +159,9 @@ server.registerTool(
       dialect: z.enum(["postgres", "mysql", "sqlite", "duckdb"]).optional(),
       max_rows: z.number().optional(),
       timeout_ms: z.number().int().min(1).max(2147483647).optional().describe("Check before retrying writes."),
-      auto_limit: z.boolean().optional().describe("Default true."),
-      format: z.enum(["csv", "json-csv", "table", "compact"]).optional().describe("compact groups identical consecutive rows."),
-      max_output_chars: z.number().int().nonnegative().optional().describe("Shared row budget, 0 unlimited."),
+      auto_limit: z.boolean().optional(),
+      format: z.enum(["csv", "json-csv", "table", "compact"]).optional(),
+      max_output_chars: z.number().int().nonnegative().optional().describe("Shared, 0 unlimited."),
       max_col_width: z.number().optional(),
       max_line_length: z.number().optional(),
     },
@@ -171,10 +172,11 @@ server.registerTool(
 server.registerTool(
   "Run",
   {
-    description: "Filter captured logs, Git or API JSON. Executes nothing.",
+    description: "Filter text only. compare names a test suite.",
     inputSchema: {
       cwd: z.string().optional(),
       kind: z.enum(["auto","api","log","git-status","git-log","git-diff"]).optional(),
+      compare: z.string().min(1).max(128).optional(),
       output: z.string().max(16 * 1024 * 1024),
       exit_code: z.number().int().optional(),
       max_tokens: z.number().int().min(64).max(150000).optional(),

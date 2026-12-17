@@ -16,10 +16,10 @@ function usage() {
     "",
     "Commands:",
     "  status              Plugin status: version, data dir, settings, lifetime savings",
-    "  savings             Savings stats (session with --session <id>, else lifetime)",
+    "  savings             Savings stats (--session <id> or --session current)",
     "  settings            --show | --set <key> <value>",
     "  recall <query>      Search prior session transcripts (see: tokensaver recall --help)",
-    "  run                 Filter terminal output from stdin, e.g. npm test 2>&1 | tokensaver run",
+    "  run [--compare suite] [--stats]  Filter stdin, optionally compare repeated test logs",
     "  map                 Project structure, symbols and npm commands",
     "  impact <paths...>   Affected files and candidate tests",
     "  review-diff         Print the diff bundle for code review [--base <ref>] [--meta]",
@@ -53,6 +53,11 @@ async function cmdStatus() {
       sessionCount: life.sessionCount,
       callsSaved: life.callsSaved,
       tokensSaved: life.tokensSaved,
+      uncachedTokensSaved: life.uncachedTokensSaved,
+      cacheReadTokensSaved: life.cacheReadTokensSaved,
+      cacheWriteTokensSaved: life.cacheWriteTokensSaved,
+      unclassifiedTokensSaved: life.unclassifiedTokensSaved,
+      compression: life.compression,
       costSavedInUsd: life.costSavedInUsd,
       timeSavedInMs: life.timeSavedInMs,
     },
@@ -64,10 +69,13 @@ async function cmdStatus() {
 async function cmdSavings(argv) {
   const { lifetimeStats, loadSessionState, sessionStatsSummary } = await import("../src/lib/savings.mjs");
   const i = argv.indexOf("--session");
-  const sessionId = i >= 0 ? argv[i + 1] : process.env.CLAUDE_CODE_SESSION_ID;
+  const { hostSessionId } = await import("../src/lib/compression.mjs");
+  const sessionId = i < 0 ? process.env.CLAUDE_CODE_SESSION_ID :
+    argv[i+1] === "current" ? hostSessionId() : argv[i+1];
+  if (i >= 0 && !sessionId) throw Error("Provide a session ID. No current host session was found.");
   if (sessionId) {
     const state = loadSessionState(sessionId);
-    console.log(JSON.stringify({ scope: "session", sessionId, ...sessionStatsSummary(state) }, null, 2));
+    console.log(JSON.stringify({ scope: "session", sessionId, ...sessionStatsSummary(state, sessionId) }, null, 2));
   } else {
     console.log(JSON.stringify({ scope: "lifetime", ...lifetimeStats() }, null, 2));
   }
@@ -230,9 +238,12 @@ async function main() {
       return console.log(await projectReport(process.cwd(), cmd === "impact" ? rest : undefined));
     }
     case "run": {
-      if (rest.length) throw Error("Pipe terminal output to tokensaver run on stdin.");
+      const stats = rest.includes("--stats");
+      const args = rest.filter(arg => arg !== "--stats");
+      if (args.length && (args.length !== 2 || args[0] !== "--compare"))
+        throw Error("Use run [--compare suite] [--stats] with stdin.");
       const { filterStdin } = await import("../src/tools/run.mjs");
-      return filterStdin();
+      return filterStdin({ compare: args[1], stats });
     }
     case "recall":
       return cmdRecall(rest);

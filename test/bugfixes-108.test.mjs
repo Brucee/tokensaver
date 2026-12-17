@@ -147,6 +147,8 @@ test("edit batching nudge is tracked per session", () => {
   assert.equal(edit(a), undefined);
   assert.equal(edit(b), undefined, "another session's edit must not trigger the nudge");
   assert.match(edit(a).hookSpecificOutput.additionalContext, /batching/);
+  assert.equal(edit(a), undefined, "suppress the next reminder in the same window");
+  assert.match(edit(b).hookSpecificOutput.additionalContext, /batching/);
 });
 
 test("Search truncation reports a single notice", async () => {

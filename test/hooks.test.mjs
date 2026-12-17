@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { PassThrough } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { readHookEnvelope } from "../src/lib/hookio.mjs";
 import { readFileSync, writeFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
@@ -20,6 +23,44 @@ function runHook(payload, host) {
 }
 
 const base = { session_id: "s1", transcript_path: "t.jsonl", cwd: "C:\\proj" };
+
+test("reads fragmented UTF-8 once and replies before the host closes stdin", async () => {
+  const input = new PassThrough();
+  const result = readHookEnvelope({ input, idleAfterDataInMs: 10, overallTimeoutInMs: 5000 });
+  const raw = JSON.stringify({ nested: { n: 1 }, text: "caffè ☕" });
+  const bytes = Buffer.from(raw);
+  const boundary = bytes.indexOf("}") + 1;
+  const split = bytes.indexOf("☕") + 1;
+  input.write(bytes.subarray(0, boundary));
+  await delay(30);
+  input.write(bytes.subarray(boundary, split));
+  input.write(bytes.subarray(split));
+  // A complete envelope must settle independently of EOF and idle timers.
+  const pending = Symbol();
+  const response = await Promise.race([result, delay(100, pending, { ref: false })]);
+  input.end();
+  assert.deepEqual(response, { raw, value: JSON.parse(raw) });
+  assert.equal(input.listenerCount("data"), 0);
+});
+
+test("hook falls back to import when synchronous ESM is disabled", () => {
+  const payload = { ...base, hook_event_name: "UserPromptSubmit", prompt: "Improve startup", transcript_path: "" };
+  const expected = runHook(payload, "claude");
+  assert.ok(expected?.hookSpecificOutput?.sessionTitle);
+  const r = spawnSync(process.execPath, ["--no-experimental-require-module", HOOK], {
+    env: { ...process.env, TOKENSAVER_HOST: "claude" },
+    input: JSON.stringify(payload), encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), expected);
+});
+
+test("hook flushes large rewritten inputs without truncation", () => {
+  const content = "test ☕ ".repeat(20000);
+  const out = runHook({ ...base, hook_event_name: "PreToolUse", tool_name: "mcp__code__Search",
+    tool_input: { content_regex: content } }, "codex");
+  assert.equal(out.hookSpecificOutput.updatedInput.content_regex, content);
+});
 
 test("PreToolUse: cat → Search nudge, never blocks", () => {
   const out = runHook({ ...base, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "cat src/app.ts" } });

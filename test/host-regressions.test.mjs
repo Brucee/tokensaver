@@ -93,6 +93,48 @@ test("recall honors explicit Codex host even with inherited Claude markers", () 
   assert.equal(JSON.parse(result.stdout).count, 1);
 }));
 
+test("Codex PostCompact is silent and SessionStart(compact) recovers context once", () => isolated(dir => {
+  const script = fileURLToPath(new URL("../scripts/session-hook.cjs", import.meta.url));
+  const file = join(dir, "rollout.jsonl");
+  mkdirSync(tokensaverHome(), { recursive: true });
+  const settings = { updateCheck: false, postCompactionDigest: true };
+  const configure = () => writeFileSync(join(tokensaverHome(), "settings.json"), JSON.stringify(settings));
+  configure();
+  const run = (event, extra = {}) => {
+    const input = { cwd: dir, session_id: "compact-test", transcript_path: file,
+      hook_event_name: event, ...extra };
+    const r = spawnSync(process.execPath, [script], { cwd: dir, encoding: "utf8",
+      env: { ...process.env, TOKENSAVER_HOST: "codex" }, input: JSON.stringify(input) });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, "");
+    return r.stdout;
+  };
+  const kept = { type: "message", id: "m1", role: "user", content: [{ type: "input_text", text: "fix the checkout timeout bug" }] };
+  writeFileSync(file, rec("turn_context", { turn_id: "turn-aaa" }) + rec("response_item", kept) +
+    rec("response_item", { type: "message", id: "m2", role: "assistant",
+      content: [{ type: "output_text", text: "TODO rerun npm test for checkout timeout" }] }));
+  const automatic = { turn_id: "turn-aaa", trigger: "auto" };
+  assert.equal(run("PreCompact", automatic), "");
+  writeFileSync(file, rec("compacted", { replacement_history: [kept] }), { flag: "a" });
+  assert.equal(run("PostCompact", automatic), "");
+  const state = loadSessionState("compact-test");
+  assert.equal(state.compactions.countAuto, 1);
+  assert.equal(state.pendingCompactionAt, undefined);
+  assert.equal(run("SessionStart", { source: "resume" }), "");
+  const compact = { source: "compact" };
+  const { hookSpecificOutput: out } = JSON.parse(run("SessionStart", compact));
+  assert.equal(out.hookEventName, "SessionStart");
+  assert.match(out.additionalContext, /id: turn-aaa/);
+  assert.equal(run("SessionStart", compact), "");
+  settings.postCompactionDigest = false;
+  configure();
+  const manual = { trigger: "manual", turn_id: "turn-bbb" };
+  assert.equal(run("PreCompact", manual), "");
+  assert.equal(run("PostCompact", manual), "");
+  assert.equal(run("SessionStart", compact), "");
+  assert.equal(loadSessionState("compact-test").compactions.countManual, 1);
+}));
+
 test("stale saves recompute persisted and lifetime totals from merged slices", () => isolated(() => {
   const a = loadSessionState("race"), b = loadSessionState("race");
   a.parent.byteOffset = 100;
@@ -107,7 +149,10 @@ test("stale saves recompute persisted and lifetime totals from merged slices", (
   // Repair aggregate reads for files persisted by the older version.
   raw.accumulatedSavings.callsSaved = 0;
   writeFileSync(join(tokensaverHome(), "sessions", "race.json"), JSON.stringify(raw));
-  assert.equal(lifetimeStats().callsSaved, 5);
+  const stats = lifetimeStats();
+  assert.equal(stats.callsSaved, 5);
+  assert.ok(stats.lastUpdatedAt);
+  assert.deepEqual(lifetimeStats({ includeLastUpdatedAt: false }), { ...stats, lastUpdatedAt: undefined });
 }));
 
 test("Codex input cost separates ordinary, cached and cache-written tokens", () => isolated((dir) => {

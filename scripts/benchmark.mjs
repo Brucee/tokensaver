@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { encode } from "gpt-tokenizer/encoding/o200k_base";
+import { trackedCall } from "../src/lib/usage-context.mjs";
 import { runSearch } from "../src/tools/search.mjs";
 import { runOutput } from "../src/tools/run.mjs";
 
@@ -48,6 +49,39 @@ export async function benchmark() {
     measure("test errors", log, await filter(log), ["unresolved identifier", "×20", "# fail 20"], 0.15);
     const diff = "diff --git a/app.js b/app.js\n@@ -5 +5 @@\n" + " unchanged source\n".repeat(100) + "-old\n+new";
     measure("git diff", diff, await filter(diff), ["app.js", "-old", "+new"], 0.35);
+    const batch = async (queries, opts = {}) => {
+      const result = await trackedCall("Search", runSearch, { queries, ...opts }, { cwd });
+      if (result.isError) throw Error(result.content[0].text);
+      return result.content[0].text;
+    };
+    const queries = Array.from({length:8}, (_, i) => ({ file_glob_patterns: ["a.js#" + (i + 1) + "-" + (i + 1)] }));
+    const singles = await Promise.all(queries.map(q => read(q.file_glob_patterns[0])));
+    const repeated = singles.map((s, i) => "[query " + (i + 1) + "]\n" + s).join("\n");
+    measure("batch metadata", repeated, await batch(queries), ["firstChange", "entry7", "[query 8]"], 0.8);
+    const pair = ["a.js#1-80", "b.js#1-80"].map(path => ({file_glob_patterns:[path]}));
+    measure("batch reuse", await batch(pair), await batch(pair, {reuse:true}),
+      ["a.js","b.js","see Search #1-80"], 0.2);
+    const diagnostics = Array.from({length:40}, (_,i) => "Error: cannot load component " + i).join("\n");
+    const run = async output => (await runOutput({ cwd, output, exit_code:1, compare:"unit" })).content[0].text;
+    await run(diagnostics);
+    const regression = diagnostics + "\nError: new regression\n# fail 41";
+    measure("test changes", await filter(regression), await run(regression),
+      ["exit 1","40 still present","new regression","# fail 41"], 0.25);
+    const prefix = "attribute ".repeat(120), suffix = " tail".repeat(120);
+    const longDiff = "diff --git a/config b/config\n@@ -1 +1 @@\n-" + prefix + "oldValue" + suffix +
+      "\n+" + prefix + "newValue" + suffix;
+    measure("long replacement", longDiff, await filter(longDiff), ["config","oldValue","newValue"], 0.3);
+    const numbered = await read("a.js",{snapshot:"off"});
+    measure("sparse lines",numbered,await read("a.js",{sparse_lines:true,snapshot:"off"}),
+      ['line-step="10"',"11:export","firstChange","lastChange"],0.91);
+    const overlap = ["a.js#1-140","a.js#40-160"].map(path => ({file_glob_patterns:[path]}));
+    const separate = await Promise.all(overlap.map(q=>read(q.file_glob_patterns[0],{snapshot:"off"})));
+    measure("overlapping queries",separate.join("\n"),await batch(overlap,{snapshot:"off"}),
+      ["see query 1 #40-140","entry139","entry159"],0.75);
+    for(let i=0;i<20;i++) save("match"+i+".txt","needle needle\n");
+    const counts = await read("match*.txt",{content_regex:"needle",output_mode:"file_paths_with_match_count"});
+    const tags = counts.replace("path\tmatches\n","").replace(/^(match\d+\.txt)\t(\d+)$/gm,'<file path="$1" total-matches="$2" />');
+    measure("match counts",tags,counts,["path\tmatches","match0.txt\t2","match19.txt\t2"],0.75);
     return scores;
   } finally {
     if (old === undefined) delete process.env.TOKENSAVER_HOME;

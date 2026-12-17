@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 process.env.TOKENSAVER_HOME = mkdtempSync(join(tmpdir(), "ts-digest-"));
 
@@ -67,6 +69,27 @@ test("digest lists dropped turns ranked, with recall ids", async () => {
   // marker consumed
   const again = await buildPostCompactionDigest(SID, transcript);
   assert.equal(again, undefined);
+});
+
+test("Claude delivers the digest on compact restart, not in PostCompact output", () => {
+  const script = fileURLToPath(new URL("../scripts/session-hook.cjs", import.meta.url));
+  const home = process.env.TOKENSAVER_HOME;
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ updateCheck: false, postCompactionDigest: true }));
+  function hook(event) {
+    const input = JSON.stringify({ hook_event_name: event, session_id: SID, cwd: dir,
+      transcript_path: transcript, ...(event === "SessionStart" ? { source: "compact" } : { trigger: "manual" }) });
+    const result = spawnSync(process.execPath, [script], { input, cwd: dir, encoding: "utf8",
+      env: { ...process.env, TOKENSAVER_HOST: "claude", CLAUDE_CONFIG_DIR: join(dir, "claude") } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    return result.stdout;
+  }
+  assert.equal(hook("PreCompact"), "");
+  assert.equal(hook("PostCompact"), "");
+  const out = JSON.parse(hook("SessionStart")).hookSpecificOutput;
+  assert.equal(out.hookEventName, "SessionStart");
+  assert.match(out.additionalContext, /Bash: npm test -- checkout/);
+  assert.equal(hook("SessionStart"), "");
 });
 
 test("category boost: error turn outranks identical plain turn", () => {

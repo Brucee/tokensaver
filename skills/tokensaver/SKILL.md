@@ -13,12 +13,12 @@ tokenSaver is a Claude Code and Codex plugin that compresses tool round-trips (S
 
 The tools are `Search`, `Inspect`, `Edit`, `Sql` and `Run` — on Claude Code they are exposed as `mcp__plugin_tokensaver_code__*`, on Codex as `mcp__code__*`.
 
-- `Search` accepts up to eight `queries`. Use `symbol` for definitions, `semantic` for ranked questions, and `summary` for structured data or static HTML. Use `page_lines` for a first look or `deduplicate: true` across similar files. Set `snapshot: "auto"` only while the prior complete view is still visible. Request `"new"` after compaction.
+- `Search` accepts up to eight `queries` with shared metadata, budget and optional `reuse`. Use `symbol` for definitions, `semantic` for ranked questions, and `summary` for structured data or static HTML. Compact batches reference earlier identical blocks. Use `sparse_lines:true` for long plain reads, exact ranges for precise line numbers, `page_lines` for a first look or `deduplicate: true` across similar files. Set `snapshot: "auto"` only while the prior complete view is still visible. Request `"new"` after compaction.
 - `Inspect` combines definitions, likely callers, references, dependencies, tests and static syntax checks. For a symbol search use `smart_context: true` to append related locations.
-- `Run` filters captured terminal output including Git diffs, log subjects and status. Pipe logs through `tokensaver run` or pass captured text before displaying it. The host executes commands.
-- Use `Inspect` with one of `project:true` for the local map, `changed_files` for JS/TS impact and test candidates, or `stats:true` for repeated requests. `Edit` accepts `impact:true`. CLI equivalents are `map` and `impact <paths...>`.
+- `Run` filters captured terminal output including Git diffs, log subjects and status. Pipe logs through `tokensaver run` or pass captured text before displaying it. The host executes commands. Compare repeated tests with `tokensaver run --compare unit` or `Run.compare`. CLI `--stats` reports token counts.
+- Use `Inspect` with one of `project:true` for the local map, `changed_files` for JS/TS impact and test candidates, or `stats:true` for repeats, net compression and round-trip estimates. Keep measured output and estimated billing separate. `Edit` accepts `impact:true`. CLI equivalents are `map` and `impact <paths...>`.
 - `Search` and symbol `Inspect` can set `reuse:true` only with earlier views still visible. Omit after compaction. CSS/SVG support `summary:true`. Pipe REST/GraphQL JSON to `tokensaver run` before displaying it.
-- `.tokensaver.json` accepts `profile` values Balanced (default), Aggressive and Ultra. Explicit budgets take priority.
+- `.tokensaver.json` accepts `profile` values Balanced (default), Adaptive, Aggressive and Ultra. Adaptive outlines discovery globs and expands targeted reads. Explicit budgets take priority.
 - `Edit` batches targeted edits across files. With `verify: true`, it reads back final bytes and checks supported syntax. Verification errors leave writes on disk.
 - `Sql` — read queries against postgres/mysql/sqlite/duckdb with schema introspection and auto-LIMIT.
 

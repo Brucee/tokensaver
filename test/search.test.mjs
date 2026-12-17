@@ -73,7 +73,8 @@ test("Search: not-found emits hint tag", async () => {
 test("Search: match_count mode", async () => {
   const r = await runSearch({ file_glob_patterns: ["**/*"], content_regex: "needle", output_mode: "file_paths_with_match_count" }, { cwd: FIX });
   const t = text(r);
-  assert.ok(t.includes('total-matches="1"'));
+  assert.match(t, /path\tmatches/);
+  for (const path of ["src/a.ts","src/b.ts","sub/c.txt"]) assert.ok(t.includes(path+"\t1"));
 });
 
 test("Search: no params → SEARCH_BAD_ARGS", async () => {

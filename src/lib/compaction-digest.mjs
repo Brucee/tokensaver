@@ -11,17 +11,16 @@
 // Marker lifecycle: the PreCompact hook writes {pendingSinceMs} under
 // <home>/post-compaction-digest/<sessionId>.json; the digest is only built
 // when a fresh marker exists (TTL 15min) and the marker is always cleared.
-import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { createReadStream } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { tokensaverHome } from "./config.mjs";
+import { MARKER_TTL_MS, clearPendingCompaction, readPendingCompaction } from "./compaction-markers.mjs";
+export { markPendingCompaction, clearPendingCompaction, sweepStaleCompactionMarkers } from "./compaction-markers.mjs";
 import { tokenize, buildBm25Index, bm25fScore } from "../cli/recall.mjs";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-const MARKER_TTL_MS = 900_000; // 15min — PostCompact arriving later is stale
 const DIGEST_BUDGET = 900; // total chars
 const MAX_BULLETS = 5;
 const LINE_MAX = 120; // per bullet
@@ -49,58 +48,6 @@ const NOISE_SNIPPETS = [
   "NO LOG:",
   "protocolVersion",
 ];
-
-// ---------- marker ----------
-
-function markerDir() {
-  return path.join(tokensaverHome(), "post-compaction-digest");
-}
-
-function markerPath(sessionId) {
-  return path.join(markerDir(), `${sessionId}.json`);
-}
-
-export function markPendingCompaction(sessionId) {
-  fs.mkdirSync(markerDir(), { recursive: true });
-  fs.writeFileSync(markerPath(sessionId), JSON.stringify({ pendingSinceMs: Date.now() }), "utf8");
-}
-
-export function clearPendingCompaction(sessionId) {
-  try {
-    fs.unlinkSync(markerPath(sessionId));
-  } catch {}
-}
-
-// Markers of sessions that ended between PreCompact and PostCompact are
-// never consumed by their own session; SessionStart sweeps the expired ones.
-export function sweepStaleCompactionMarkers(now = Date.now()) {
-  let names;
-  try {
-    names = fs.readdirSync(markerDir());
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    if (!name.endsWith(".json")) continue;
-    const file = path.join(markerDir(), name);
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (typeof parsed?.pendingSinceMs === "number" && now - parsed.pendingSinceMs <= MARKER_TTL_MS) continue;
-    } catch {}
-    try {
-      fs.unlinkSync(file);
-    } catch {}
-  }
-}
-
-function readPendingCompaction(sessionId) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(markerPath(sessionId), "utf8"));
-    return typeof parsed?.pendingSinceMs === "number" ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 // ---------- transcript analysis ----------
 

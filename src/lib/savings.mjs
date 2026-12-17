@@ -4,7 +4,9 @@
 import { readFileSync, statSync, readdirSync, openSync, readSync, closeSync } from "node:fs";
 import { join } from "node:path";
 import { isCodeModeCall } from "../host/claude.mjs";
-import { tokensaverHome, ensureHome, writeJsonAtomic } from "./config.mjs";
+import { tokensaverHome, writeJsonAtomic } from "./config.mjs";
+
+import { compressionStats } from "./compression.mjs";
 
 // ---------- pricing ----------
 
@@ -164,13 +166,22 @@ export function equivalentCallsFor(name, input) {
     return Math.max(edits.length, 1) + (files || 1);
   }
   if (kind === "Search") {
-    let n = 2;
-    const globs = Array.isArray(input?.file_glob_patterns) ? input.file_glob_patterns.length : 0;
-    if (globs > 1) n += globs - 1;
-    if (input?.content_regex != null) n += 1;
-    if (input?.summary === true || input?.type === "summary") n += 1;
-    return n;
+    const { queries, ...shared } = input ?? {};
+    const batch = Array.isArray(queries) && queries.length && queries.length <= 8 ? queries : [{}];
+    const seen = new Set();
+    let total = 0;
+    for (const query of batch) {
+      const options = { ...shared, ...query };
+      const signature = JSON.stringify(Object.entries(options).sort(([a],[b]) => a.localeCompare(b)));
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      const globs = Array.isArray(options.file_glob_patterns) ? options.file_glob_patterns.length : 0;
+      total += 2 + Math.max(0, globs - 1) + Number(options.content_regex != null) +
+        Number(options.summary === true || options.type === "summary");
+    }
+    return total;
   }
+  if (kind === "Inspect" && input?.stats === true) return 0;
   if (kind === "Sql") return 5;
   return 1;
 }
@@ -187,6 +198,9 @@ export function savingsFor(calls, avgInput, avgCacheRead, avgCacheCreate, avgOut
     callsSaved: saved,
     timeSavedInMs: saved * TIME_SAVED_PER_CALL_MS,
     tokensSaved: inTok + crTok + ccTok + outTok,
+    uncachedTokensSaved: inTok + outTok,
+    cacheReadTokensSaved: crTok,
+    cacheWriteTokensSaved: ccTok,
     costSavedInUsd:
       (inTok / 1e6) * rate.inputPerMillion +
       (crTok / 1e6) * rate.cacheReadPerMillion +
@@ -214,7 +228,8 @@ function emptyUsage() {
 }
 
 function emptySavings() {
-  return { callsSaved: 0, timeSavedInMs: 0, tokensSaved: 0, costSavedInUsd: 0 };
+  return { callsSaved: 0, timeSavedInMs: 0, tokensSaved: 0, costSavedInUsd: 0,
+    uncachedTokensSaved: 0, cacheReadTokensSaved: 0, cacheWriteTokensSaved: 0 };
 }
 
 function emptyDailyEntry() {
@@ -288,12 +303,15 @@ function normalizeState(raw) {
   return state;
 }
 
+const USAGE_KEYS = Object.keys(emptyUsage());
+const SAVINGS_KEYS = Object.keys(emptySavings());
+
 function addUsageInto(dst, src) {
-  for (const k of Object.keys(emptyUsage())) dst[k] = (dst[k] ?? 0) + (src[k] ?? 0);
+  for (const k of USAGE_KEYS) dst[k] = (dst[k] ?? 0) + (src[k] ?? 0);
 }
 
 function addSavingsInto(dst, src) {
-  for (const k of Object.keys(emptySavings())) dst[k] = (dst[k] ?? 0) + (src[k] ?? 0);
+  for (const k of SAVINGS_KEYS) dst[k] = (dst[k] ?? 0) + (src[k] ?? 0);
 }
 
 function rollup(state) {
@@ -812,10 +830,11 @@ function mergeScanIntoSlice(slice, scanResult) {
 }
 
 export function sessionStatePath(sessionId) {
-  return join(ensureHome(), "sessions", `${sessionId}.json`);
+  return join(tokensaverHome(), "sessions", `${sessionId}.json`);
 }
 
 export function loadSessionState(sessionId) {
+  if (typeof sessionId !== "string" || !SESSION_FILE_RE.test(sessionId + ".json")) return normalizeState();
   try {
     const raw = JSON.parse(readFileSync(sessionStatePath(sessionId), "utf8"));
     return normalizeState(raw);
@@ -860,6 +879,7 @@ export function saveSessionState(sessionId, state) {
   };
   rollup(state);
   writeJsonAtomic(sessionStatePath(sessionId), state);
+  return state;
 }
 
 // Incrementally fold new transcript bytes into the session state file.
@@ -912,17 +932,23 @@ export function updateSessionFromTranscript(sessionId, transcriptPath, hostName,
   state.serviceTier ??= result.scan.serviceTier;
   mergeScanIntoSlice(slice, result);
   slice.byteOffset = result.byteOffset;
-  rollup(state);
-  saveSessionState(sessionId, state);
-  return state;
+  // Saving rolls up the merged parent and subagent slices once.
+  return saveSessionState(sessionId, state);
 }
 
 // ---------- aggregates ----------
 
-export function sessionStatsSummary(state) {
+function unclassified(s) {
+  return Math.max(0, s.tokensSaved - (s.uncachedTokensSaved ?? 0) -
+    (s.cacheReadTokensSaved ?? 0) - (s.cacheWriteTokensSaved ?? 0));
+}
+
+export function sessionStatsSummary(state, sessionId) {
   const s = state.accumulatedSavings ?? emptySavings();
   return {
     ...s,
+    unclassifiedTokensSaved: unclassified(s),
+    compression: compressionStats([sessionId, ...Object.keys(state.subagents ?? {})]),
     timeSavedInMs: s.callsSaved * TIME_SAVED_PER_CALL_MS,
     totalSaverCalls: state.totalSaverCalls ?? 0,
     codeModeCalls: state.codeModeCalls ?? 0,
@@ -939,9 +965,10 @@ export function sessionStatsSummary(state) {
 }
 
 // Lifetime rollup over every persisted session file.
-export function lifetimeStats() {
+export function lifetimeStats({ includeLastUpdatedAt = true } = {}) {
   const dir = join(tokensaverHome(), "sessions");
-  const totals = { ...emptySavings(), sessionCount: 0, lastUpdatedAt: undefined };
+  const totals = { ...emptySavings(), sessionCount: 0, lastUpdatedAt: undefined,
+    unclassifiedTokensSaved: 0, compression: compressionStats() };
   let names;
   try {
     names = readdirSync(dir);
@@ -952,11 +979,20 @@ export function lifetimeStats() {
     if (!SESSION_FILE_RE.test(name)) continue;
     try {
       const raw = JSON.parse(readFileSync(join(dir, name), "utf8"));
-      const s = normalizeState(raw).accumulatedSavings;
+      // Recompute from the source slices, ignoring stale aggregate fields.
+      // Lifetime totals do not need usage, daily history or pending calls.
+      const s = emptySavings();
+      addSavingsInto(s, raw?.parent?.savings ?? {});
+      for (const slice of Object.values(raw?.subagents ?? {})) {
+        addSavingsInto(s, slice?.savings ?? {});
+      }
       addSavingsInto(totals, s);
+      totals.unclassifiedTokensSaved += unclassified(s);
       if ((s.callsSaved ?? 0) > 0 || (s.costSavedInUsd ?? 0) > 0) totals.sessionCount++;
-      const mtime = statSync(join(dir, name)).mtime.toISOString();
-      if (totals.lastUpdatedAt == null || mtime > totals.lastUpdatedAt) totals.lastUpdatedAt = mtime;
+      if (includeLastUpdatedAt) {
+        const mtime = statSync(join(dir, name)).mtime.toISOString();
+        if (totals.lastUpdatedAt == null || mtime > totals.lastUpdatedAt) totals.lastUpdatedAt = mtime;
+      }
     } catch {}
   }
   // Same as sessionStatsSummary: time follows the current per-call constant,

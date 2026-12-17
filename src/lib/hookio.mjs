@@ -1,49 +1,65 @@
 // Hook I/O helpers: read the JSON envelope Claude Code pipes to stdin,
 // write hook output JSON to stdout, and wrap entrypoints so they never throw.
 
-const IDLE_TIMEOUT_MS = 60;     // stop waiting once data has arrived and gone quiet
+const IDLE_TIMEOUT_MS = 60;     // empty pipe or non-object input
 const OVERALL_TIMEOUT_MS = 3000; // hard cap — must cover large envelopes, not just idle stdin
 
-export function readStdinJson({
+// A host sends one envelope. It may keep the pipe open until we reply.
+// Parse at a possible object boundary instead of waiting for the idle timer.
+export function readHookEnvelope({
+  input = process.stdin,
   idleAfterDataInMs = IDLE_TIMEOUT_MS,
   overallTimeoutInMs = OVERALL_TIMEOUT_MS,
 } = {}) {
   return new Promise((resolve) => {
-    let buf = "";
-    let idle;
-    const overall = setTimeout(() => done(), overallTimeoutInMs);
-    const done = () => {
+    let raw = "", idle, objectStarted = false;
+    const overall = setTimeout(finish, overallTimeoutInMs);
+    function done(value) {
       clearTimeout(idle);
       clearTimeout(overall);
-      process.stdin.removeAllListeners();
-      resolve(buf);
-    };
-    const arm = () => {
+      input.off("data", data);
+      input.off("end", finish);
+      input.off("error", finish);
+      input.pause();
+      resolve({raw, value});
+    }
+    function finish() {
+      let value;
+      try { value = JSON.parse(raw); } catch {}
+      done(value);
+    }
+    function data(chunk) {
+      raw += chunk;
       clearTimeout(idle);
-      idle = setTimeout(done, idleAfterDataInMs);
-    };
-    process.stdin.on("data", (chunk) => {
-      buf += chunk;
-      arm();
-    });
-    process.stdin.on("end", done);
-    process.stdin.on("error", done);
-    arm();
+      objectStarted ||= chunk.trimStart().startsWith("{");
+      if (objectStarted) {
+        // A nested object can also end a chunk. Wait for more bytes if
+        // parsing fails, bounded by EOF or the overall timeout.
+        if (!chunk.trimEnd().endsWith("}")) return;
+        let value;
+        try { value = JSON.parse(raw); } catch { return; }
+        return done(value);
+      }
+      idle = setTimeout(finish, idleAfterDataInMs);
+    }
+    input.setEncoding("utf8");
+    input.on("data", data);
+    input.on("end", finish);
+    input.on("error", finish);
+    idle = setTimeout(finish, idleAfterDataInMs);
   });
 }
 
-export async function readHookInput(opts) {
-  const raw = await readStdinJson(opts);
-  if (!raw.trim()) return undefined;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
+export async function readStdinJson(opts) {
+  return (await readHookEnvelope(opts)).raw;
 }
 
-export function writeHookOutput(value) {
-  process.stdout.write(JSON.stringify(value));
+export async function readHookInput(opts) {
+  return (await readHookEnvelope(opts)).value;
+}
+
+export function writeHookOutput(value, onWritten) {
+  process.stdout.write(JSON.stringify(value), onWritten);
 }
 
 export function additionalContext(text) {

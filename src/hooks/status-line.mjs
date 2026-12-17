@@ -1,8 +1,7 @@
 // Status line renderer — reads the hook JSON on stdin ({session_id, agent}),
 // loads session savings and writes a single status line on stdout.
-import { readStdinJson } from "../lib/hookio.mjs";
+import { readHookEnvelope } from "../lib/hookio.mjs";
 import { loadSettings } from "../lib/config.mjs";
-import { spawnSync } from "node:child_process";
 import { loadSessionState, sessionStatsSummary, lifetimeStats } from "../lib/savings.mjs";
 import { compactNumber, plainCount, durationMs, money } from "../lib/format.mjs";
 
@@ -34,18 +33,32 @@ const ROTATE_SECONDS = 20;
 // Give the user time to compact at a natural breakpoint.
 const CONTEXT_WARN_TOKENS = 200_000;
 
+function compressionSegment({ compression: c }) {
+  if (!c?.compared) return "";
+  return " · " + compactNumber(c.reduced) + " fewer output tokens (" + c.percent + "%)";
+}
+
+function estimatedTokens(stats) {
+  const cache = (stats.cacheReadTokensSaved ?? 0) + (stats.cacheWriteTokensSaved ?? 0);
+  const old = stats.unclassifiedTokensSaved ?? 0;
+  if (!cache && !old) return compactNumber(stats.tokensSaved) + " tokens";
+  return compactNumber(stats.uncachedTokensSaved) + " uncached tokens" +
+    (cache ? " + " + compactNumber(cache) + " cache" : "") +
+    (old ? " + " + compactNumber(old) + " legacy" : "");
+}
+
 function sessionSegment(stats) {
   if (stats.codeModeCalls > 0 && stats.codeModeCalls === stats.totalSaverCalls) {
     const kinds = Object.entries(stats.saverCallsByKind).map(([kind, n]) => `${kind} ${plainCount(n)}`);
     const count = `${plainCount(stats.codeModeCalls)} ${stats.codeModeCalls === 1 ? "call" : "calls"}`;
-    return `${BRAND} Code Mode · ${DIM_GREEN}${[count, ...kinds].join(" · ")}${RESET}  `;
+    return `${BRAND} Code Mode · ${DIM_GREEN}${[count, ...kinds].join(" · ")}${compressionSegment(stats)}${RESET}  `;
   }
   const scope = stats.codeModeCalls > 0 ? "savings (direct calls only)" : "session savings";
   return (
     `${BRAND} est. ${scope}: ${DIM_GREEN}${money(stats.costSavedInUsd)}${RESET}` +
-    ` · ${DIM_GREEN}${compactNumber(stats.tokensSaved)} tokens${RESET}` +
+    ` · ${DIM_GREEN}${estimatedTokens(stats)}${RESET}` +
     ` · ${DIM_GREEN}${durationMs(stats.timeSavedInMs)} agent time${RESET}` +
-    ` · ${DIM_GREEN}${plainCount(stats.callsSaved)} roundtrips${RESET}  `
+    ` · ${DIM_GREEN}${plainCount(stats.callsSaved)} roundtrips${RESET}${compressionSegment(stats)}  `
   );
 }
 
@@ -54,7 +67,7 @@ function lifetimeSegment(lt) {
     `${BRAND} lifetime savings: ${DIM_GREEN}${money(lt.costSavedInUsd)}${RESET}` +
     ` · ${DIM_GREEN}${plainCount(lt.callsSaved)} roundtrips${RESET}` +
     ` · ${DIM_GREEN}~${durationMs(lt.timeSavedInMs)} est. agent time${RESET}` +
-    ` across ${DIM_GREEN}${lt.sessionCount} sessions${RESET}  `
+    ` across ${DIM_GREEN}${lt.sessionCount} sessions${RESET}${compressionSegment(lt)}  `
   );
 }
 
@@ -62,84 +75,83 @@ function tipSegment(turnCount) {
   return `${BRAND} ${GRAY}TIP: ${TIPS[turnCount % TIPS.length]}${RESET}  `;
 }
 
-const raw = await readStdinJson();
-let input;
-try {
-  input = JSON.parse(raw);
-} catch {}
-const sessionId = input?.session_id;
-const settings = loadSettings();
-if (settings.enabled === false) process.exit(0);
+function render({raw, value: input}) {
+  const sessionId = input?.session_id;
+  const settings = loadSettings();
+  if (settings.enabled === false) process.exit(0);
 
-// If we replaced a pre-existing status line on registration, chain to it:
-// run its command with the same stdin and prepend its output to our segment,
-// so the user's own status line keeps working alongside tokenSaver's.
-let prevOutput;
-function previousStatusLineOutput() {
-  if (prevOutput !== undefined) return prevOutput;
-  prevOutput = "";
-  const prev = settings.previousStatusLine;
-  const cmd = prev?.type === "command" ? prev.command : undefined;
-  if (typeof cmd !== "string" || cmd.includes("status-line.cjs")) return prevOutput;
-  try {
-    const res = spawnSync(cmd, {
-      input: raw,
-      shell: true,
-      timeout: 1500,
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "ignore"],
-    });
-    if (res.status === 0 && typeof res.stdout === "string") {
-      prevOutput = res.stdout.replace(/\n+$/, "");
-      if (prevOutput) prevOutput += "\n";
-    }
-  } catch {}
-  return prevOutput;
-}
-
-let contextWarning = "";
-const done = (text) => {
-  process.stdout.write(previousStatusLineOutput() + text + contextWarning);
-  process.exit(0);
-};
-
-if (sessionId == null) {
-  done(sessionSegment({ costSavedInUsd: 0, tokensSaved: 0, timeSavedInMs: 0, callsSaved: 0 }));
-}
-
-const state = loadSessionState(sessionId);
-const stats = sessionStatsSummary(state);
-
-const contextTokens = state.parent.lastContextTokens ?? 0;
-if (settings.statusLineContextWarning && contextTokens >= CONTEXT_WARN_TOKENS) {
-  contextWarning = `${YELLOW}⚠ context ${compactNumber(contextTokens)} re-read every turn — compact at the next milestone${RESET}  `;
-}
-
-const segments = [];
-if (settings.statusLineSession) segments.push("savings");
-if (settings.statusLineLifetime) segments.push("lifetime");
-if (settings.statusLineTips) segments.push("tip");
-
-if (stats.totalSaverCalls > 0 && segments.length > 0) {
-  // TOKENSAVER_STATUS_NOW_MS pins the clock for tests.
-  const nowMs = Number(process.env.TOKENSAVER_STATUS_NOW_MS) || Date.now();
-  const slot = Math.floor(nowMs / (ROTATE_SECONDS * 1000));
-  const picked = segments[slot % segments.length];
-  // Advance the tip once per full rotation so every tip gets its turn.
-  if (picked === "tip") done(tipSegment(Math.floor(slot / segments.length)));
-  if (picked === "lifetime") {
-    const lt = lifetimeStats();
-    if (lt.costSavedInUsd > 0) done(lifetimeSegment(lt));
+  // If we replaced a pre-existing status line on registration, chain to it:
+  // run its command with the same stdin and prepend its output to our segment,
+  // so the user's own status line keeps working alongside tokenSaver's.
+  let prevOutput;
+  function previousStatusLineOutput() {
+    if (prevOutput !== undefined) return prevOutput;
+    prevOutput = "";
+    const prev = settings.previousStatusLine;
+    const cmd = prev?.type === "command" ? prev.command : undefined;
+    if (typeof cmd !== "string" || cmd.includes("status-line.cjs")) return prevOutput;
+    try {
+      const res = process.getBuiltinModule("node:child_process").spawnSync(cmd, {
+        input: raw,
+        shell: true,
+        timeout: 1500,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+      if (res.status === 0 && typeof res.stdout === "string") {
+        prevOutput = res.stdout.replace(/\n+$/, "");
+        if (prevOutput) prevOutput += "\n";
+      }
+    } catch {}
+    return prevOutput;
   }
-  // "savings" and unrenderable picks fall through to the session segment.
+
+  let contextWarning = "";
+  const done = (text) => {
+    process.stdout.write(previousStatusLineOutput() + text + contextWarning);
+    process.exit(0);
+  };
+
+  if (sessionId == null) {
+    done(sessionSegment({ costSavedInUsd: 0, tokensSaved: 0, timeSavedInMs: 0, callsSaved: 0 }));
+  }
+
+  const state = loadSessionState(sessionId);
+  const stats = sessionStatsSummary(state, sessionId);
+
+  const contextTokens = state.parent.lastContextTokens ?? 0;
+  if (settings.statusLineContextWarning && contextTokens >= CONTEXT_WARN_TOKENS) {
+    contextWarning = `${YELLOW}⚠ context ${compactNumber(contextTokens)} re-read every turn — compact at the next milestone${RESET}  `;
+  }
+
+  const segments = [];
+  if (settings.statusLineSession) segments.push("savings");
+  if (settings.statusLineLifetime) segments.push("lifetime");
+  if (settings.statusLineTips) segments.push("tip");
+
+  if ((stats.totalSaverCalls > 0 || stats.compression.compared) && segments.length > 0) {
+    // TOKENSAVER_STATUS_NOW_MS pins the clock for tests.
+    const nowMs = Number(process.env.TOKENSAVER_STATUS_NOW_MS) || Date.now();
+    const slot = Math.floor(nowMs / (ROTATE_SECONDS * 1000));
+    const picked = segments[slot % segments.length];
+    // Advance the tip once per full rotation so every tip gets its turn.
+    if (picked === "tip") done(tipSegment(Math.floor(slot / segments.length)));
+    if (picked === "lifetime") {
+      const lt = lifetimeStats({ includeLastUpdatedAt: false });
+      if (lt.costSavedInUsd > 0 || lt.compression.compared) done(lifetimeSegment(lt));
+    }
+    // "savings" and unrenderable picks fall through to the session segment.
+  }
+
+  // Nothing saved yet in this session: a tip beats a row of zeros.
+  if (stats.totalSaverCalls === 0 && !stats.compression.compared && settings.statusLineTips) {
+    done(tipSegment(state.usage.turnCount));
+  }
+
+  if (settings.statusLineSession) {
+    done(sessionSegment(stats));
+  }
+  done(`${DIM}${EMOJI} TOKENSAVER${RESET}  `);
 }
 
-// Nothing saved yet in this session: a tip beats a row of zeros.
-if (stats.totalSaverCalls === 0 && settings.statusLineTips) {
-  done(tipSegment(state.usage.turnCount));
-}
-
-if (settings.statusLineSession) {
-  done(sessionSegment(stats));
-}
-done(`${DIM}${EMOJI} TOKENSAVER${RESET}  `);
+readHookEnvelope().then(render).catch(() => process.exit(0));

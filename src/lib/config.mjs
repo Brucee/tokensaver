@@ -100,8 +100,8 @@ export function saveSettings(patch) {
   return next;
 }
 
-export function loadProjectFlags(cwd = process.cwd()) {
-  const flags = { ...DEFAULT_FLAGS, syntaxValidation: loadSettings().syntaxValidation };
+export function loadProjectFlags(cwd = process.cwd(), settings = loadSettings()) {
+  const flags = { ...DEFAULT_FLAGS, syntaxValidation: settings.syntaxValidation };
   const project = readJsonSafe(join(cwd, PROJECT_FLAGS_FILE));
   if (project) {
     if (typeof project.profile === "string") flags.profile = project.profile;
@@ -122,6 +122,7 @@ export function loadProjectFlags(cwd = process.cwd()) {
 }
 
 const profiles = {
+  adaptive:   { adaptive: true, search: 1800, inspect: 1600, run: 900, sql: 10000 },
   balanced:   { search: 150000, inspect: 2300, run: 1800, sql: 24000 },
   aggressive: { search: 3500, inspect: 1400, run: 900, sql: 10000 },
   ultra:      { search: 1200, inspect: 750, run: 450, sql: 4000 },

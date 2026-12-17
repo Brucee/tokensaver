@@ -46,6 +46,10 @@ test("incremental project memory respects ignore files, rehashes source, resolve
   const plan = affected(first,["a.mjs"]);
   assert.deepEqual(plan.tests,["test/cart.test.mjs"]);
   assert.equal(plan.full,false);
+  const impact = await projectReport(cwd,["a.mjs"]);
+  assert.match(impact,/Affected tests \(1\) test\/cart\.test\.mjs/);
+  assert.equal(impact.split("test/cart.test.mjs").length,2);
+  assert.match(impact,/Other affected files \(2\) a.mjs, b.mjs/);
   assert.equal(affected(first,["package.json"]).full,true);
   assert.equal(affected(first,["a.mjs","missing.ts"]).full,true);
   const map = await projectReport(cwd);

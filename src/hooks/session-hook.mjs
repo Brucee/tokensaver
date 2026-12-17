@@ -4,17 +4,18 @@
 import { readHookInput, writeHookOutput } from "../lib/hookio.mjs";
 import { loadSettings, loadProjectFlags } from "../lib/config.mjs";
 import { updateSessionFromTranscript, loadSessionState, saveSessionState, sessionStatsSummary } from "../lib/savings.mjs";
-import { deriveTitle, firstPromptInfo, hasExternalTitle } from "../lib/session-title.mjs";
-import { registerStatusLine, unregisterStatusLine, registerDefaultAgent, unregisterDefaultAgent, registerSpinnerVerbs, unregisterSpinnerVerbs } from "../lib/claude-settings.mjs";
-import { ensureRouterIfActive } from "../cli/router.mjs";
-import { appendFileSync } from "node:fs";
-import { markPendingCompaction, buildPostCompactionDigest, sweepStaleCompactionMarkers } from "../lib/compaction-digest.mjs";
-import { updateAvailableTip } from "../lib/update-check.mjs";
+import { createRequire } from "node:module";
 import { getHost, bindHost } from "../host/index.mjs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync, mkdirSync, rmdirSync } from "node:fs";
+
+// Keep event-specific modules off the common path. Use the same loader as
+// the launcher so a single prompt does not have to initialize both loaders.
+const loadHookModule = process.features.require_module
+  ? createRequire(import.meta.url)
+  : specifier => import(specifier);
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -62,41 +63,26 @@ const RE_KW_OPEN = /^(for|while|until|if|case|select)\b/;
 const RE_KW_CLOSE = /^(done|fi|esac)\b/;
 const RE_KW_MID = /^(?:then|else|elif|do)\s+/;
 const ALLOWED_SUFFIX = "was allowed to run, but you MUST use the correct tool for all subsequent calls.";
-
-// Edit-batching nudge: tracks single-edit Edit calls in a 30s sliding window
-// (state file in the OS tmp dir); once the second lands inside the window it
-// emits a batching reminder. Mirrors the upstream edit-batching-nudge script.
+// Once per session per 30s, starting with the second single edit. Persist
+// timestamps only. Concurrent hooks should not all issue the same reminder.
 const EDIT_NUDGE_WINDOW_MS = 30_000;
-const EDIT_NUDGE_THRESHOLD = 2;
-
-// Per session: parallel sessions must not count each other's edits.
-function editStatePath(sessionId) {
-  const id = String(sessionId ?? "default").replace(/[^\w-]/g, "_");
-  return join(tmpdir(), `tokensaver-edit-state-${id}.json`);
-}
-
 function editBatchingNudge(toolInput, sessionId) {
   const edits = toolInput?.edits;
-  if (!Array.isArray(edits) || edits.length !== 1) return undefined;
-  const file = edits[0]?.file_path;
-  if (typeof file !== "string" || file === "") return undefined;
+  if (!Array.isArray(edits) || edits.length !== 1 || !edits[0]?.file_path || !sessionId) return;
+  const id = process.getBuiltinModule("node:crypto").createHash("sha256").update(HOST.name + "/" + sessionId).digest("hex");
+  const path = join(tmpdir(), "tokensaver-edit-state-" + id + ".json");
   const now = Date.now();
-  let state = { edits: [] };
+  try { mkdirSync(path + ".lock"); } catch { return; }
   try {
-    const parsed = JSON.parse(readFileSync(editStatePath(sessionId), "utf8"));
-    if (Array.isArray(parsed?.edits)) state = parsed;
-  } catch {}
-  state.edits = state.edits.filter((e) => now - e.time < EDIT_NUDGE_WINDOW_MS);
-  state.edits.push({ time: now, file });
-  try {
-    writeFileSync(editStatePath(sessionId), JSON.stringify(state));
-  } catch {}
-  if (state.edits.length < EDIT_NUDGE_THRESHOLD) return undefined;
-  return (
-    `You've made ${state.edits.length} individual Edit calls in the last ${EDIT_NUDGE_WINDOW_MS / 1000}s. ` +
-    `Consider batching: use edits[] for multiple changes to one file or across files in a single call. ` +
-    `This reduces API calls and saves tokens.`
-  );
+    let state;
+    try { state = JSON.parse(readFileSync(path, "utf8")); } catch {}
+    const recent = t => Number.isFinite(t) && now >= t && now - t < EDIT_NUDGE_WINDOW_MS;
+    if (recent(state?.notified)) return;
+    const notify = recent(state?.previous);
+    writeFileSync(path, JSON.stringify({ previous: now, notified: notify ? now : undefined }));
+    if (notify) return "Consider batching changes across files in one Edit using edits[].";
+  } catch { /* Optional reminder. */ }
+  finally { try { rmdirSync(path + ".lock"); } catch {} }
 }
 
 function reminderText() {
@@ -168,7 +154,7 @@ function classifyBuiltinTool(toolName) {
   return undefined;
 }
 
-function handlePreToolUse(input) {
+function handlePreToolUse(input, settings) {
   const toolName = input.tool_name ?? "";
   const fromRepl = HOST.isCodeModeCall?.(input.tool_use_id);
   // One script can already batch shell and MCP operations in one model turn.
@@ -201,7 +187,7 @@ function handlePreToolUse(input) {
     return undefined;
   }
 
-  if (loadProjectFlags(input.cwd).toolRedirect === false) return undefined;
+  if (loadProjectFlags(input.cwd, settings).toolRedirect === false) return undefined;
 
   // Built-in search/edit tools → nudge toward our fused tools.
   const builtin = classifyBuiltinTool(toolName);
@@ -260,10 +246,10 @@ function handlePreToolUse(input) {
 
 // ---------- session title (UserPromptSubmit) ----------
 
-function handleUserPromptSubmit(input) {
-  const settings = loadSettings();
+async function handleUserPromptSubmit(input, settings) {
   if (!settings.autoSessionTitle) return undefined;
   if (typeof input.session_title === "string" && input.session_title.trim() !== "") return undefined;
+  const { deriveTitle, firstPromptInfo, hasExternalTitle } = await loadHookModule("../lib/session-title.mjs");
   try {
     if (typeof input.transcript_path === "string" && input.transcript_path) {
       const info = firstPromptInfo(input.transcript_path);
@@ -287,7 +273,7 @@ function handleUserPromptSubmit(input) {
 
 // ---------- compaction digest (PreCompact / PostCompact) ----------
 
-function handlePreCompact(input) {
+async function handlePreCompact(input, settings) {
   const state = loadSessionState(input.session_id);
   if (!state) return undefined;
   state.compactions ??= {};
@@ -295,11 +281,15 @@ function handlePreCompact(input) {
   else state.compactions.countAuto = (state.compactions.countAuto ?? 0) + 1;
   state.pendingCompactionAt = new Date().toISOString();
   saveSessionState(input.session_id, state);
-  markPendingCompaction(input.session_id);
-  return undefined;
+  if (settings.postCompactionDigest) {
+    const { markPendingCompaction } = await loadHookModule("../lib/compaction-markers.mjs");
+    markPendingCompaction(input.session_id);
+  }
 }
 
-async function handlePostCompact(input) {
+// PostCompact cannot return additionalContext. Record timing silently and
+// let SessionStart(source=compact) consume the marker written by PreCompact.
+function handlePostCompact(input) {
   const state = loadSessionState(input.session_id);
   if (!state?.pendingCompactionAt) return undefined;
   const started = Date.parse(state.pendingCompactionAt);
@@ -310,140 +300,156 @@ async function handlePostCompact(input) {
   }
   delete state.pendingCompactionAt;
   saveSessionState(input.session_id, state);
-  const settings = loadSettings();
-  if (!settings.postCompactionDigest) return undefined;
+}
+
+async function compactContext(input) {
+  if (!input.session_id || !input.transcript_path) return;
+  const { buildPostCompactionDigest } = await loadHookModule("../lib/compaction-digest.mjs");
 
   const parts = [];
   // Smart recovery: ranked pointers to turns the compaction dropped.
   const recovery = await buildPostCompactionDigest(input.session_id, input.transcript_path, HOST.name).catch(() => undefined);
-  if (recovery) parts.push(recovery);
+  if (!recovery) return;
+  parts.push(recovery);
 
-  const s = sessionStatsSummary(state);
+  const s = sessionStatsSummary(loadSessionState(input.session_id), input.session_id);
+  if (!s.totalSaverCalls && !s.compression.compared && !s.codeEditLines?.editsApplied) return recovery;
   const lines = ["tokenSaver session digest after compaction:"];
   if (s.codeModeCalls) lines.push(`- Code Mode calls: ${s.codeModeCalls} (excluded from savings estimates)`);
   if (!s.codeModeCalls || s.codeModeCalls < s.totalSaverCalls) {
     const basis = s.codeModeCalls ? "direct calls only" : `of ${s.equivalentNativeToolCalls} equivalent native calls`;
     lines.push(`- calls saved: ${Math.round(s.callsSaved)} (${basis})`);
-    lines.push(`- tokens saved: ${s.tokensSaved}, cost saved: $${s.costSavedInUsd.toFixed(4)}`);
+    lines.push(`- estimated tokens: ${s.uncachedTokensSaved} uncached, ${s.cacheReadTokensSaved + s.cacheWriteTokensSaved} cache, ${s.unclassifiedTokensSaved} legacy, cost saved: $${s.costSavedInUsd.toFixed(4)}`);
   }
+  if (s.compression.compared) lines.push(`- output compression: ${s.compression.reduced} tokens (${s.compression.percent}%)`);
   if (s.codeEditLines) lines.push(`- edited lines: ${s.codeEditLines.linesAdded ?? 0}+ ${s.codeEditLines.linesRemoved ?? 0}-`);
   parts.push(lines.join("\n"));
-  return { hookSpecificOutput: { hookEventName: "PostCompact", additionalContext: parts.join("\n\n") } };
+  return parts.join("\n\n");
 }
 
 // ---------- dispatch ----------
 
-const rawInput = await readHookInput();
-// Envelope capture for host-adapter work: set TOKENSAVER_HOOK_DUMP=<file> to
-// append every raw hook payload (plus the env markers detection sees) as JSONL.
-if (process.env.TOKENSAVER_HOOK_DUMP) {
-  try {
-    appendFileSync(process.env.TOKENSAVER_HOOK_DUMP, JSON.stringify({
-      raw: rawInput,
-      env: {
-        CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT ?? null,
-        CODEX_HOME: process.env.CODEX_HOME ?? null,
-        CODEX_CLI: process.env.CODEX_CLI ?? null,
-      },
-      detectedHost: HOST.name,
-    }) + "\n");
-  } catch {}
-}
-// Re-resolve with the envelope — Codex-only fields (turn_id, rollout path)
-// catch cases the env markers miss.
-HOST = bindHost(process.env, rawInput);
-const input = HOST.normalizeHookInput(rawInput);
-if (loadSettings().enabled === false) process.exit(0);
-if (input && typeof input === "object") {
-  let out;
-  let sessionStartTip;
-  try {
-    if (input.hook_event_name === "SessionStart") {
-      const settings = loadSettings();
-      // Host-settings writes (statusline, spinner verbs, default agent) are
-      // Claude-specific until the Codex config surface is mapped.
-      if (HOST.capabilities.hostSettings) {
-        if (settings.statusLine) registerStatusLine(PLUGIN_ROOT);
-        else unregisterStatusLine();
-        if (settings.spinnerVerbs) registerSpinnerVerbs();
-        else unregisterSpinnerVerbs();
-        if (settings.defaultAgent) registerDefaultAgent();
-        else unregisterDefaultAgent();
+async function dispatch(rawInput) {
+  // Envelope capture for host-adapter work: set TOKENSAVER_HOOK_DUMP=<file> to
+  // append every raw hook payload (plus the env markers detection sees) as JSONL.
+  if (process.env.TOKENSAVER_HOOK_DUMP) {
+    try {
+      appendFileSync(process.env.TOKENSAVER_HOOK_DUMP, JSON.stringify({
+        raw: rawInput,
+        env: {
+          CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT ?? null,
+          CODEX_HOME: process.env.CODEX_HOME ?? null,
+          CODEX_CLI: process.env.CODEX_CLI ?? null,
+        },
+        detectedHost: HOST.name,
+      }) + "\n");
+    } catch {}
+  }
+  // Re-resolve with the envelope — Codex-only fields (turn_id, rollout path)
+  // catch cases the env markers miss.
+  HOST = bindHost(process.env, rawInput);
+  const input = HOST.normalizeHookInput(rawInput);
+  const settings = loadSettings();
+  if (settings.enabled === false) return;
+  if (input && typeof input === "object") {
+    let out;
+    let sessionStartTip, recovery;
+    try {
+      if (input.hook_event_name === "SessionStart") {
+        // Host-settings writes (statusline, spinner verbs, default agent) are
+        // Claude-specific until the Codex config surface is mapped.
+        if (HOST.capabilities.hostSettings) {
+          const { registerStatusLine, unregisterStatusLine, registerSpinnerVerbs, unregisterSpinnerVerbs,
+            registerDefaultAgent, unregisterDefaultAgent } = await loadHookModule("../lib/claude-settings.mjs");
+          if (settings.statusLine) registerStatusLine(PLUGIN_ROOT);
+          else unregisterStatusLine();
+          if (settings.spinnerVerbs) registerSpinnerVerbs();
+          else unregisterSpinnerVerbs();
+          if (settings.defaultAgent) registerDefaultAgent();
+          else unregisterDefaultAgent();
+        }
+        if (HOST.capabilities.postCompactDigest) {
+          if (input.source === "compact") {
+            if (settings.postCompactionDigest) recovery = await compactContext(input);
+          } else {
+            const { sweepStaleCompactionMarkers } = await loadHookModule("../lib/compaction-markers.mjs");
+            sweepStaleCompactionMarkers();
+          }
+        }
+        // Router recovery: if Claude is routed through our daemon but it died
+        // since last session, respawn it so requests don't fail on connect.
+        // The spawn itself is detached — if the 3s health probe times out the
+        // daemon still finishes booting on its own.
+        if (HOST.capabilities.router) {
+          await Promise.race([
+            import("../cli/router.mjs").then(m => m.ensureRouterIfActive()).catch(() => {}),
+            new Promise((r) => setTimeout(r, 3000)),
+          ]);
+        }
+        // Update check: reads the cached result only (the detached refresh
+        // covers the NEXT session) — never blocks startup on the network.
+        if (settings.updateCheck !== false) {
+          const { updateAvailableTip } = await loadHookModule("../lib/update-check.mjs");
+          sessionStartTip = updateAvailableTip(PLUGIN_ROOT, { hostName: HOST.name });
+        }
       }
-      if (HOST.capabilities.postCompactDigest) sweepStaleCompactionMarkers();
-      // Sessions starting from a compaction may reach PostCompact without our
-      // PreCompact marker — arm the digest from here too (upstream parity).
-      if (HOST.capabilities.postCompactDigest && input.source === "compact" && input.session_id) {
-        markPendingCompaction(input.session_id);
+      // Incremental savings accounting — cheap no-op when the transcript
+      // has not grown since the last scan (byteOffset persisted per session).
+      // Transcript format is host-specific: skipped where there's no parser.
+      if (HOST.capabilities.transcriptSessions) {
+        switch (input.hook_event_name) {
+          case "SessionStart":
+          case "UserPromptSubmit":
+          case "PreToolUse":
+          case "Stop":
+          case "SubagentStop":
+            // agent_transcript_path is the subagent's own file at stop time;
+            // inside agents transcript_path already points at the agent file.
+            // Only trust it when agent_id is set — otherwise an agent file
+            // would reset the parent slice's scan state.
+            updateSessionFromTranscript(
+              input.session_id,
+              input.agent_id != null ? input.agent_transcript_path ?? input.transcript_path : input.transcript_path,
+              HOST.name,
+              input.agent_id
+            );
+            break;
+        }
       }
-      // Router recovery: if Claude is routed through our daemon but it died
-      // since last session, respawn it so requests don't fail on connect.
-      // The spawn itself is detached — if the 3s health probe times out the
-      // daemon still finishes booting on its own.
-      if (HOST.capabilities.router) {
-        await Promise.race([
-          ensureRouterIfActive().catch(() => {}),
-          new Promise((r) => setTimeout(r, 3000)),
-        ]);
-      }
-      // Update check: reads the cached result only (the detached refresh
-      // covers the NEXT session) — never blocks startup on the network.
-      if (settings.updateCheck !== false) {
-        sessionStartTip = updateAvailableTip(PLUGIN_ROOT, { hostName: HOST.name });
-      }
-    }
-    // Incremental savings accounting — cheap no-op when the transcript
-    // has not grown since the last scan (byteOffset persisted per session).
-    // Transcript format is host-specific: skipped where there's no parser.
-    if (HOST.capabilities.transcriptSessions) {
       switch (input.hook_event_name) {
         case "SessionStart":
-        case "UserPromptSubmit":
-        case "PreToolUse":
-        case "Stop":
-        case "SubagentStop":
-          // agent_transcript_path is the subagent's own file at stop time;
-          // inside agents transcript_path already points at the agent file.
-          // Only trust it when agent_id is set — otherwise an agent file
-          // would reset the parent slice's scan state.
-          updateSessionFromTranscript(
-            input.session_id,
-            input.agent_id != null ? input.agent_transcript_path ?? input.transcript_path : input.transcript_path,
-            HOST.name,
-            input.agent_id
-          );
+          // systemMessage is shown to the user directly; additionalContext only
+          // reaches the model, which often never mentions it.
+          if (sessionStartTip || recovery) {
+            const additionalContext = [recovery, sessionStartTip?.context].filter(Boolean).join("\n\n");
+            out = {
+              ...(HOST.capabilities.userMessage && sessionStartTip ? { systemMessage: sessionStartTip.message } : {}),
+              hookSpecificOutput: { hookEventName: "SessionStart", additionalContext },
+            };
+          }
           break;
+        case "PreToolUse":
+          out = HOST.capabilities.toolRedirect ? handlePreToolUse(input, settings) : undefined;
+          break;
+        case "UserPromptSubmit":
+          out = HOST.capabilities.sessionTitle ? await handleUserPromptSubmit(input, settings) : undefined;
+          break;
+        case "PreCompact":
+          if (HOST.capabilities.postCompactDigest) await handlePreCompact(input, settings);
+          break;
+        case "PostCompact":
+          if (HOST.capabilities.postCompactDigest) handlePostCompact(input);
+          break;
+        default:
+          out = undefined;
       }
+    } catch (e) {
+      try { process.stderr.write(`[tokensaver:session-hook] ${e?.stack ?? e}\n`); } catch {}
     }
-    switch (input.hook_event_name) {
-      case "SessionStart":
-        // systemMessage is shown to the user directly; additionalContext only
-        // reaches the model, which often never mentions it.
-        out = sessionStartTip
-          ? {
-              ...(HOST.capabilities.userMessage ? { systemMessage: sessionStartTip.message } : {}),
-              hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: sessionStartTip.context },
-            }
-          : undefined;
-        break;
-      case "PreToolUse":
-        out = HOST.capabilities.toolRedirect ? handlePreToolUse(input) : undefined;
-        break;
-      case "UserPromptSubmit":
-        out = HOST.capabilities.sessionTitle ? handleUserPromptSubmit(input) : undefined;
-        break;
-      case "PreCompact":
-        out = HOST.capabilities.postCompactDigest ? handlePreCompact(input) : undefined;
-        break;
-      case "PostCompact":
-        out = HOST.capabilities.postCompactDigest ? await handlePostCompact(input) : undefined;
-        break;
-      default:
-        out = undefined;
-    }
-  } catch (e) {
-    try { process.stderr.write(`[tokensaver:session-hook] ${e?.stack ?? e}\n`); } catch {}
+    if (out != null) await new Promise(resolve => writeHookOutput(out, resolve));
   }
-  if (out != null) writeHookOutput(out);
 }
-process.exit(0);
+
+readHookInput().then(dispatch).catch(error => {
+  process.stderr.write("[tokensaver:session-hook] " + error.message + "\n");
+}).finally(() => process.exit(0));

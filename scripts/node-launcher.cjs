@@ -4,7 +4,6 @@
 // supported Node when the spawning interpreter is too old, and to cache the
 // discovered runtime so repeated hook invocations stay cheap.
 
-var childProcess = require('child_process');
 var fs = require('fs');
 var os = require('os');
 var path = require('path');
@@ -52,7 +51,7 @@ function dataDir() {
 
 function probeVersion(nodePath) {
   try {
-    var out = childProcess.execFileSync(nodePath, ['--version'], {
+    var out = require('child_process').execFileSync(nodePath, ['--version'], {
       timeout: PROBE_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -179,7 +178,7 @@ function launch(targetAbs, role) {
   env[C.REEXEC_ENV_VAR] = '1';
   env[C.NODE_ENV_VAR] = node;
   env[C.SOURCE_ENV_VAR] = role || 'launcher';
-  var result = childProcess.spawnSync(node, ['--no-warnings=ExperimentalWarning', targetAbs], {
+  var result = require('child_process').spawnSync(node, ['--no-warnings=ExperimentalWarning', targetAbs], {
     stdio: 'inherit',
     env: env,
   });

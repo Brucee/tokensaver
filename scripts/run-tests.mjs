@@ -25,7 +25,7 @@ try {
   if (process.argv[2] === "--affected") {
     try {
       const { scanProject, affected } = await import("../src/lib/project.mjs");
-      const plan = affected(await scanProject(root), process.argv.slice(3), path => path.endsWith(".test.mjs"));
+      const plan = affected(await scanProject(root, process.argv.slice(3)), process.argv.slice(3), path => path.endsWith(".test.mjs"));
       const selected = files.filter(f => plan.tests.includes("test/" + f));
       if (!plan.full && selected.length && selected.length === plan.tests.length) {
         files = selected;

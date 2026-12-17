@@ -1,11 +1,13 @@
 {
   "name": "tokensaver",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "Local MCP tools for Claude Code and Codex. Search code, trace dependencies, verify edits, query databases and filter logs.",
   "type": "module",
   "scripts": {
     "benchmark": "node scripts/benchmark.mjs",
     "benchmark:e2e": "node scripts/benchmark-e2e.mjs",
+    "benchmark:latency": "node scripts/benchmark-latency.mjs",
+    "benchmark:hooks": "node scripts/benchmark-hooks.mjs",
     "test:affected": "node scripts/run-tests.mjs --affected",
     "test": "node scripts/run-tests.mjs"
   },

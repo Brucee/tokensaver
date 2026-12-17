@@ -2,9 +2,18 @@
 
 **Local MCP tools for Claude Code and Codex CLI.** Find code, see which tests a change may affect, verify edits across files and trim long logs before they reach the model.
 
-[Release 1.0.14](https://github.com/Brucee/tokensaver/releases/tag/v1.0.14) · [Install](#install) · [Update](#update) · [Configuration](#configuration) · [Contributing](CONTRIBUTING.md)
+[Releases](https://github.com/Brucee/tokensaver/releases) · [Install](#install) · [Update](#update) · [Configuration](#configuration) · [Contributing](CONTRIBUTING.md)
 
 tokenSaver runs on your machine and requires no separate account or subscription. It sends no telemetry. The first dependency install and optional daily GitHub update check need a network connection. Tools that you configure to use remote databases or model providers connect to those services.
+
+## What's new in 1.0.15
+
+- **Faster hooks and a Codex fix.** Search and shell hooks load fewer modules. After compaction, `PostCompact` records timing silently and `SessionStart` delivers [recovery context](#post-compaction-recovery). This fixes the Codex error `hook returned invalid PostCompact hook JSON output`.
+- **Smaller reads.** Try the opt-in [Adaptive profile](#project-profiles) for outlines during discovery and more detail on targeted reads. Batched searches share a budget and can refer back to overlapping lines.
+- **Shorter test reports.** Pipe repeated runs through [`tokensaver run --compare unit`](#terminal-output) to highlight changed failures. Use a separate comparison name for each test selection.
+- **Clearer savings figures.** [Output compression and estimated round trips](#reading-savings) are reported separately. Use `Inspect` with `{"stats":true}` to check repeated reads.
+
+[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.15)
 
 ## Try it in a project
 
@@ -72,11 +81,11 @@ The review selects up to 7 lenses. On Codex it respects the concurrency limit re
 - `SessionStart` — primes session state; on Claude Code, registers the status line.
 - `UserPromptSubmit` — updates savings accounting; on Claude Code, derives the session title.
 - `PreToolUse`, `Stop`, `SubagentStop` — incremental savings accounting from the transcript (subagent usage merged per agent).
-- `PreCompact` / `PostCompact` — arm and inject the post-compaction digest (see below).
+- `PreCompact` / `PostCompact` track compaction count and duration. `SessionStart` delivers recovery context after compaction.
 - `PreToolUse` also suggests `Search`/`Edit`/`Sql` for equivalent shell operations. On Windows Codex, PowerShell file operations and `apply_patch` receive the corresponding MCP hints. Outside auto mode the hook fills in a missing `cwd` for all five tokenSaver tools and redirects Claude's built-in Explore agent to `tokensaver:explore`. In auto mode the MCP server resolves a missing `cwd`.
 - `StopFailure` exits silently.
 
-All hooks read the hook envelope on stdin, answer JSON on stdout, never throw, and always exit 0.
+Hooks read one JSON event from stdin. They write JSON only when the host needs a response and otherwise exit silently. A complete event can be processed while the host keeps the input pipe open.
 
 ### Savings
 
@@ -140,7 +149,8 @@ work still depends on. The plugin recovers them:
 - `PreCompact` writes a marker file at
   `~/.claude/tokensaver/post-compaction-digest/<sessionId>.json`
   (TTL 15 minutes — a stale marker can't fire a digest).
-- `PostCompact` (or `SessionStart` with `source: compact`) reads the transcript,
+- `PostCompact` records elapsed time and exits silently.
+- `SessionStart` with `source: compact` checks the marker, reads the transcript,
   finds the turns the compaction dropped — present before the newest
   `compact_boundary`, absent from `preservedMessages` — and ranks them by BM25
   against the summary's "where the work was heading" section.
@@ -169,13 +179,15 @@ The plugin doesn't compress prompts — it **reduces the number of round-trips a
 | Proportional lens selection | `tokensaver-review` | Code diffs of at most 80 changed lines across 3 files use 3 reviewers; larger code diffs use 7. Agent instructions and skills receive configuration review |
 | Mechanical verification | `review-verify` | Validates citation locations and suggests duplicates at the same location; the synthesizer checks the actual defect before retaining or merging findings |
 | Repo conventions prefetch | `review-diff` | CLAUDE.md/AGENTS.md/glob-scoped rules are bundled deterministically — context-specific findings with zero extra LLM calls |
-| Post-compaction digest | `PostCompact` hook | After a compaction, a small digest re-injects unresolved errors, decisions and TODOs — the model doesn't re-read files to reconstruct state |
+| Post-compaction digest | `SessionStart` with `source: compact` | After a compaction, a small digest re-injects unresolved errors, decisions and TODOs — the model doesn't re-read files to reconstruct state |
 | Syntax validation on Edit | `Edit` | Tree-sitter/`node --check` catches broken syntax immediately — avoids whole retry turns |
 | Cache-friendly ordering | all hooks | Context is injected at the tail (`additionalContext`), preserving the prompt-cache prefix |
 
 ### Search limits and settings
 
 - `type` filters the supplied paths/globs; `file_limit` applies after content matching.
+- For three or more hits in distinct files, compact `file_paths_with_match_count` prints a tab-separated `path` and `matches` table. Paths use XML escaping, including numeric escapes for tabs and line breaks. Errors and unchanged files retain status tags. Set `compact:false` for full metadata.
+- Set `sparse_lines:true` to number plain reads of at least 40 lines every ten lines (1, 11, 21, ...). Count blank lines too. Ambiguous source lines keep their prefixes. Exact ranges, matches, summaries, pages, explicit snapshots and `compact:false` keep their normal format. Request an exact range before editing by line number.
 - Overlapping literal line ranges return each line once in source order. A bare `#N` reads from line N to the end.
 - Use `symbol: "runSearch"` instead of `content_regex` for exact function, class or method definitions, including named arrow bindings. Scope with globs or `type`. Search skips files without a supported grammar. It returns numbered declaration lines including the body, or a short header with `summary: true`. `lines_per_file` limits the number of declarations, and the total output budget still applies.
 - Regex searches keep hits visible on long lines where space permits. With `summary: true`, they also include enclosing declarations. Plain summaries show the file outline.
@@ -190,7 +202,7 @@ The plugin doesn't compress prompts — it **reduces the number of round-trips a
 
 #### Batched and progressive searches
 
-Pass up to eight objects in `Search.queries` to combine independent lookups under one working directory. Shared arguments apply to each query. Results share the text budget and follow request order. Failed queries are marked individually, with an error on the batch. Request images separately.
+Pass up to eight objects in `Search.queries` to combine independent lookups under one working directory. Shared arguments apply to each query. Results follow request order. Small responses yield their unused budget to larger ones. Compact mode shares one working directory and the earliest search timestamp. When numbered blocks in the same file overlap, a reference such as `[see query 1 #30-55]` points to the exact lines already delivered in this response. Explicit snapshots keep independent views. Set `compact:false` for individual envelopes and expanded blocks. Use `reuse:true` for repeated numbered lines across calls only while the earlier results are visible. A clipped subquery cannot seed a reference. Failed queries are marked individually, with an error on the batch. Request images separately.
 
 ```json
 {"queries":[{"symbol":"runSearch","summary":true},{"content_regex":"runSearch","file_glob_patterns":["test/*.mjs"],"lines_per_file":2}]}
@@ -209,11 +221,13 @@ For the shorter view, `Search` with `symbol` and `smart_context: true` adds rela
 
 #### Project map and affected tests
 
-Use `Inspect` with exactly one mode. `{"project":true}` or `tokensaver map` shows folders, languages, common frameworks, indentation, symbols, relative JS/TS dependencies and npm script names. On demand it rechecks content hashes and stores a derived index under the host's tokenSaver home in `project/`. This may include private paths and identifiers. Delete that directory to clear it. Scans respect ignore rules and are limited to 2,500 sources, 1 MiB per file and 24 MiB overall.
+Use `Inspect` with exactly one mode. `{"project":true}` or `tokensaver map` shows folders, languages, common frameworks, indentation, symbols, relative JS/TS dependencies and npm script names. The index reuses entries with unchanged file identity, size and timestamps for up to five minutes. It rehashes explicitly changed paths immediately and resolves dependencies against the current directory listing. Filesystems that hide metadata changes can delay detection until revalidation. It stores a derived index under the host's tokenSaver home in `project/`. This may include private paths and identifiers. Delete that directory to clear it. Scans respect ignore rules and are limited to 2,500 sources, 1 MiB per file and 24 MiB overall.
 
-`{"changed_files":["src/lib/lineio.mjs"]}`, `tokensaver impact src/lib/lineio.mjs` and `Edit` with `impact:true` return candidate tests and affected files. Only static relative JS/TS imports are linked. The report flags incomplete scans and recommends a full suite for unlinked changes. In this repository `npm run test:affected -- src/lib/lineio.mjs` runs selected tests, including indirect tests, with a full fallback. Provide every changed path. Aliases, runtime loading, shared fixtures and subprocesses can hide links. Run `npm test` before release.
+`{"changed_files":["src/lib/lineio.mjs"]}`, `tokensaver impact src/lib/lineio.mjs` and `Edit` with `impact:true` return candidate tests and affected files. A file in both lists appears once under `Affected tests`. The remaining lists distinguish additional test candidates from other affected files. Only static relative JS/TS imports are linked. The report flags incomplete scans and recommends a full suite for unlinked changes. In this repository `npm run test:affected -- src/lib/lineio.mjs` runs selected tests, including indirect tests, with a full fallback. Provide every changed path. Aliases, runtime loading, shared fixtures and subprocesses can hide links. Run `npm test` before release.
 
 `Inspect` with `{"stats":true}` reports calls, repeat reads or filters with identical results, and folded lines. Recent hashes and counters are held in memory by project and client context for up to 15 minutes of inactivity. `Search` and symbol `Inspect` accept `reuse:true` to replace exact repeated lines with a file-local reference to an earlier view or verified edit. Use it only with that earlier context visible. Omit it for a fresh read. Explicit snapshots take priority.
+
+Inspect stats also report `tokens` by tool and `last` for the latest successful text operation. The local o200k_base tokenizer counts output text. For comparable responses `before` measures Search before batch compaction, snapshot deltas or line folding, Inspect before folding, or Run's raw input. `reduced` counts positive differences. Edit and SQL have output counts only. The server skips very large comparisons (over 262,144 UTF-16 code units) and gives no credit for Search or Run token clipping. These counters exclude protocol and model costs. They are separate from lifetime estimates. Passing raw logs to MCP still incurs input cost.
 
 #### Project profiles
 
@@ -222,8 +236,11 @@ In the working directory set `.tokensaver.json` to `{"profile":"Aggressive"}` or
 | Profile | Search tokens | Inspect tokens | Run tokens | SQL preview characters |
 | --- | ---: | ---: | ---: | ---: |
 | Balanced (default) | existing cap | 2300 | 1800 | 24000 |
+| Adaptive | 1500–6000 target | 1600–3000 | 900–1800 | 10000 |
 | Aggressive | 3500 | 1400 | 900 | 10000 |
 | Ultra | 1200 | 750 | 450 | 4000 |
+
+Use `{"profile":"Adaptive"}` for outlines on exploratory glob and type reads. Use literal paths, line ranges, `symbol` or `summary:false` for targeted code. Search targets 1,800 tokens for discovery, 4,500 for targeted reads and 1,500 per batched query up to 6,000. It expands up to twice the target if the whole response fits. After clipping, Adaptive raises the target for the same Search or Inspect request for up to two steps within the current context. Search targets remain capped at 12,000 before expansion. An explicit `max_tokens` bypasses automatic outlines and expansion. Inspect gives more space to symbol details. Run allows longer error reports. Reuse always requires an explicit request with the earlier view in context.
 
 #### Incremental reads
 
@@ -244,6 +261,8 @@ The MCP process keeps up to 32 references, each with at most 4,096 hashed lines 
 
 Pipe captured output through `node scripts/tokensaver.mjs run` or `tokensaver run` in the host terminal. For example, `npm test 2>&1 | tokensaver run` filters passing tests, groups repeated errors and shortens stack traces. Check the original command's exit status separately because a pipeline can report the filter's status. Diff previews omit context and are unsuitable as patches.
 
+For repeated tests use `npm test 2>&1 | tokensaver run --compare unit` or set MCP `Run.compare` to a stable suite name. Keep distinct names for different test selections. The first run shows the filtered log. Runs with more than 4,096 diagnostic and detail groups skip comparison. Later runs report new or changed diagnostics, counts of persistent and missing diagnostics, totals and any supplied exit code. A missing diagnostic does not establish that a test passed. Omit the option for full filtered output. Comparisons use the previous complete report within 24 hours, scoped to project, suite and client context. Only hashes and timestamps are stored in `test-deltas/` under the plugin home. Delete the directory to reset. CLI `--stats` sends input and output token counts to stderr.
+
 MCP `Run` takes `output`, an optional `exit_code`, and `max_tokens` (default 1,800). Pass the captured output directly before displaying it. The tool does not launch a shell or intercept other terminal calls.
 
 For REST and GraphQL, use `kind: "api"` or pipe JSON through the CLI. Previews prioritize errors and sample arrays. Only the HTTP status code survives header removal. Treat previews as sensitive because masking covers common field names only. Filter locally before the model sees the raw input.
@@ -252,20 +271,34 @@ For REST and GraphQL, use `kind: "api"` or pipe JSON through the CLI. Previews p
 
 SQL previews target 24,000 characters, split across batched queries. Headers, row counts, errors and notes can exceed this budget. Use `max_output_chars: 0` to disable preview sizing. Row and cell limits still apply. The optional `format: "compact"` returns JSON with `columns` and ordered `runs` of `[count, displayedRow]`, followed by the row-count footer. It combines only consecutive identical displayed rows. SQL NULL is distinct from an empty string.
 
-Edit groups repeated advice across files. Pass `compact: false` for detailed per-file advice. File results, errors and syntax warnings remain visible in both modes.
+After two single edits within 30 seconds the hook suggests batching at most once per 30 seconds per host session. This reminder uses timestamps in the OS temporary directory. Edit groups repeated advice across files. Pass `compact: false` for detailed per-file advice. File results, errors and syntax warnings remain visible in both modes.
 
 Use `Edit` with `verify: true` for one read-back per written path at the end of the batch. It compares final bytes with the intended write, checks supported syntax when enabled, and checks notebook JSON. Failures return `EDIT_VERIFY_FAILED`. Writes remain on disk. This option never launches project tests.
 
 #### Git and regression benchmarks
 
-`Run` detects common Git diff, status and log output. Set `kind` to `git-status`, `git-log`, `git-diff` or `log` to override detection. The filter keeps short status markers, commit subjects or changed lines. Review the original output before applying patches.
+`Run` detects common Git diff, status and log output. Set `kind` to `git-status`, `git-log`, `git-diff` or `log` to override detection. The filter keeps short status markers, commit subjects or changed lines. Git previews collapse repeated lines, shorten identical edges of long replacements, omit binary payloads and share the budget across files when space allows. Review the original output before applying patches.
 
-Run `npm run benchmark` for a comparison table or `node scripts/benchmark.mjs --json` for structured results. The same six deterministic cases run in `npm test`. They fail on an excessive token ratio or a missing key fact. These fixtures measure text output only.
+Run `npm run benchmark` for a comparison table or `node scripts/benchmark.mjs --json` for structured results. The same thirteen cases, including batch metadata, repeated reads and test changes, run in `npm test`. They fail on an excessive token ratio or a missing key fact. These fixtures measure text output only.
 
 `npm run benchmark:e2e -- --json` compares a short lookup and a complete local read, impact check, verified change and 80-test run. It counts the MCP catalog once, serialized tool requests and results, and a modeled native command baseline. It also reports the separate cost of passing the raw test log to MCP. Estimates exclude model reasoning, provider-specific framing and prompt caching. Actual billing varies.
 
-- `enabled: false` disables the MCP tools and session/status-line hooks. Syntax validation uses global settings, then project overrides, then environment overrides.
-- Tool preloading is controlled by `.mcp.json`; the ineffective runtime `alwaysLoadTools` setting is no longer accepted.
+In the 1.0.15 Codex fixture, local filtering cut the 80-test report from about 3,500 tokens to 89. A single small file read cost 35 tokens through the modeled shell command and 120 through MCP, plus 1,406 if the entire tool catalog is counted. The full workflow saved about 52% in this example. The mix of tasks and the client's treatment of the catalog determine whether a shorter workflow saves tokens.
+
+#### Timing hooks and tool calls
+
+Run `npm run benchmark:latency` for a local timing comparison or add `-- --root <plugin-directory>` to measure an installed copy. Both a minimal reader and the plugin run through MCP stdio. The benchmark reports startup, the first read, 31 warm samples on 200-line files and a separate PreToolUse process with an empty transcript. One two-file call is compared with two sequential reads. The timings exclude model inference and network delays. They cannot establish total prompt duration.
+
+Run `npm run benchmark:hooks -- 21` to measure individual hooks in isolated temporary directories. Each sample starts a fresh Node process. Add `--compare <plugin-directory>` after the sample count to alternate between the working tree and another local copy using the same inputs and separate state. The benchmark rotates the test order, excludes a warm-up round and reports median and p95 milliseconds. Compare the Node startup baseline with Codex Search (empty and growing transcripts), Claude shell and prompt hooks, Codex Stop and the Claude status line. It checks rewritten inputs and verifies that the growing transcript is counted exactly once per call.
+
+On Windows with Node 22.22.0, 31 paired samples per version gave the following median times. These figures include process startup. They measure individual hooks and exclude time spent waiting for the model.
+
+| Hook | 1.0.14 | 1.0.15 |
+| --- | ---: | ---: |
+| Codex Search, empty transcript | 66.3 ms | 52.6 ms |
+| Codex Search, growing transcript | 69.5 ms | 54.8 ms |
+| Claude shell command | 67.2 ms | 53.0 ms |
+| Codex Stop | 65.6 ms | 52.1 ms |
 
 ### SQL execution limits
 
@@ -273,9 +306,16 @@ Run `npm run benchmark` for a comparison table or `node scripts/benchmark.mjs --
 - SQLite runs in a persistent child process, so CPU-heavy queries can be terminated without blocking the MCP server. A deadline discards the connection and rolls back open transactions; reconnect explicitly afterwards. An in-memory database is lost on disconnect.
 - PostgreSQL uses `statement_timeout`; MySQL uses `MAX_EXECUTION_TIME` where supported, with MariaDB's `max_statement_time` fallback. A client deadline also closes stalled connections. Disconnecting cannot guarantee that a remote write stopped before committing: check the database before retrying. No write is retried automatically on timeout.
 - DuckDB runs its CLI in [safe mode](https://duckdb.org/docs/current/clients/cli/safe_mode), with configuration locked, extension autoload/install disabled, no spill directory, a 256 MiB memory limit and 2 threads. Main-database SQL remains available; external file reads/writes, network access, external extension loading and `ATTACH` are blocked by the engine. Dot-commands are rejected. This is an engine restriction, not an OS sandbox.
-- DuckDB's main database must be inside `cwd` or `tokensaver.sql.duckdb.allowedDirectories` in the active host's SQL policy (`tokensaver.sql` in Claude settings or Codex `<plugin home>/host-settings.json`). These directories do **not** enable external file access. The old `fileWrites: true` option now fails explicitly; remove it or set it to `false`. DuckDB uses a fresh CLI process per request, so use a database file for state shared across calls. Processes are killed on timeout. Unsupported CLI security settings fail closed; the functional tests use DuckDB 1.5.6.
+- DuckDB's main database must be inside `cwd` or `tokensaver.sql.duckdb.allowedDirectories` in the active host's SQL policy (`tokensaver.sql` in Claude settings or Codex `<plugin home>/host-settings.json`). These directories do **not** enable external file access. The old `fileWrites: true` option now fails explicitly; remove it or set it to `false`. DuckDB uses a fresh CLI process per request, so use a database file for state shared across calls. Processes are killed on timeout. Unsupported CLI security settings fail closed; the 1.0.15 release was tested with DuckDB CLI 2.0.1.
 
-**Honest accounting:** the status line's `callsSaved` is derived from what was measured (each MCP call maps to the native calls it replaced, divided by the 1.29 calls per turn the model already batches natively). `tokensSaved`, `$` and time are *estimates* — calls saved × your session's average turn size, × a fixed per-call time. Time is estimated agent time summed over every session and subagent, so with parallel sessions it can exceed wall-clock time. Treat them as a trend indicator, not an invoice.
+### Reading savings
+
+Run `tokensaver status` for totals, `tokensaver savings --session current` for the current host session or `tokensaver savings --session <id>` for a named session. Claude Code can show both figures on the status line. In Codex request `Inspect` with `{"stats":true}` for the estimate, global compression and available session counts. The response includes `repeatedReadTokens` for potentially redundant unchanged reads. A repeated read can still be necessary after compaction.
+
+- **Round-trip estimates** use equivalent native calls divided by 1.29, less actual calls, with session averages and 8.8 seconds per avoided turn. Each distinct Search subquery inherits shared options and contributes once. Code Mode activity and statistics lookups receive no round-trip credit. `tokensSaved` includes uncached input and output, cache reads and cache writes. Older estimates with no split appear as `unclassifiedTokensSaved`. Agent time can exceed wall time for parallel sessions.
+- **Output compression** compares eligible text before and after filtering. `compression.reduced` is the net reduction, floored at zero. The percentage uses the total comparable input as denominator. These figures are independent of round-trip estimates. Never add them together or use them as a billing total.
+
+The plugin stores counters under `compression/<host>/`, using hashed session IDs. It uses `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or explicit MCP metadata `tokensaver/session`. Without a host ID, measurements count only toward lifetime totals. Deleting this directory resets compression counters and preserves transcript estimates.
 
 ## Local installation (Claude Code)
 
@@ -354,6 +394,8 @@ special auth (ChatGPT OAuth, AWS Sig4) are not implemented.
 
 ## Configuration
 
+Set `enabled: false` to disable the MCP tools and session/status-line hooks. Syntax validation uses global settings, then project overrides, then environment overrides. Tool preloading is controlled by `.mcp.json`. The runtime `alwaysLoadTools` setting is no longer accepted.
+
 | Where | What |
 |---|---|
 | `<plugin home>/settings.json` | persisted booleans; default home is `~/.claude/tokensaver/` on Claude Code and `~/.codex/tokensaver/` on Codex |
@@ -361,7 +403,7 @@ special auth (ChatGPT OAuth, AWS Sig4) are not implemented.
 | `TOKENSAVER_HOST=claude` or `codex` | select the CLI host explicitly |
 | `CLAUDE_CONFIG_DIR` / `CODEX_HOME` | override the host configuration root |
 | `.tokensaver.json` (project) | feature flags, `protectedPaths` and `profile` |
-| `TOKENSAVER_PROFILE` | override the project profile with `Balanced`, `Aggressive` or `Ultra` |
+| `TOKENSAVER_PROFILE` | override the project profile with `Balanced`, `Adaptive`, `Aggressive` or `Ultra` |
 | `TOKENSAVER_FEATURE_<FLAG>` | env override per flag |
 | `TOKENSAVER_HOME` | relocate plugin state and the Codex SQL-policy file |
 | `TOKENSAVER_NODE` | pin the Node runtime for scripts |

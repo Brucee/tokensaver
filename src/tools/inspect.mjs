@@ -25,16 +25,29 @@ function section(title, values, n = 8) {
 export async function runInspect({ symbol, project, changed_files, stats, cwd, summary = false, max_tokens }, context = {}) {
   if (loadSettings().enabled === false) return mcpError("tokenSaver disabled.", "TOKENSAVER_DISABLED");
   const root = resolve(cwd ?? context.cwd ?? process.cwd());
-  max_tokens ??= projectBudget(root).inspect;
+  const profile = projectBudget(root);
+  const target = profile.adaptive && symbol && !summary ? 3000 : profile.inspect;
+  max_tokens ??= profile.adaptive ? target * 2 ** (context.previousLimits ?? 0) : target;
   if ([symbol != null, project, changed_files != null, stats].filter(Boolean).length !== 1 ||
       !Number.isInteger(max_tokens) || max_tokens < 64 || max_tokens > 150000 ||
       (changed_files != null && (!Array.isArray(changed_files) || !changed_files.length ||
         changed_files.some(f => typeof f !== "string" || !f.trim()))))
     return mcpError("Choose one Inspect mode and a valid budget.", "INSPECT_BAD_ARGS");
-  if (stats) return mcpText(await budgetText(JSON.stringify(context.stats ?? {}), max_tokens));
+  if (stats) {
+    // Drop optional detail as a unit so even tiny budgets return valid JSON.
+    const report = { ...context.stats };
+    for (const field of ["hint","tokens","globalCompression","sessionCompression","estimate","last","repeats","calls"]) {
+      const json = JSON.stringify(report);
+      if (await budgetText(json, max_tokens) === json) return mcpText(json);
+      if (field in report) { delete report[field]; report.truncated = true; }
+    }
+    return mcpText('{"truncated":true}');
+  }
   if (project || changed_files) {
     const { projectReport } = await import("../lib/project.mjs");
-    return mcpText(await projectReport(root, changed_files, max_tokens));
+    const report = await projectReport(root, changed_files, max_tokens);
+    context.measure?.(undefined, report.endsWith("[Token limit reached. Narrow the request.]"));
+    return mcpText(report);
   }
   if (typeof symbol !== "string" || !symbol.trim() || symbol.length > 200)
     return mcpError("Provide a symbol and a valid token budget.", "INSPECT_BAD_ARGS");
@@ -113,5 +126,8 @@ export async function runInspect({ symbol, project, changed_files, stats, cwd, s
   if (!context.relatedOnly) out.push(section("Syntax", syntax), section("Definitions", defs));
   out.push(section("Callers", callers), section("Tests", tests), section("Dependencies", [...related, ...pending], 12));
   if (!context.relatedOnly) out.push(section("References", references));
-  return mcpText(await budgetText(out.join("\n"), max_tokens));
+  const full = out.join("\n");
+  const result = await budgetText(full, max_tokens);
+  context.measure?.(full, result !== full);
+  return mcpText(result);
 }

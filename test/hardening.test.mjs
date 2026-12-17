@@ -39,7 +39,10 @@ const write = (name, body) => {
 const text = (r) => r.content[0].text;
 const ok = (r) => assert.notEqual(r.isError, true, text(r));
 const search = (args = {}) => runSearch({ cwd, file_glob_patterns: ["**/*"], output_mode: "file_paths_only", ...args });
-const policy = (duckdb) => write("claude/settings.json", JSON.stringify({ tokensaver: { sql: { duckdb } } }));
+const policy = (duckdb) => write(
+  process.env.TOKENSAVER_HOST === "codex" ? "settings/host-settings.json" : "claude/settings.json",
+  JSON.stringify({ tokensaver: { sql: { duckdb } } }),
+);
 const sql = (statement, args = {}) => runSql({ cwd, sql: statement, auto_limit: false, ...args });
 const sqlite = () => `sqlite:${write("test.db", "")}`;
 

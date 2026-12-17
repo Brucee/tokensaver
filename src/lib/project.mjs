@@ -50,9 +50,14 @@ async function describe(abs, text, digest) {
     ...(links ?? { specs: [], uncertain: TSJS_EXT.has(ext) }) };
 }
 
-// Only cache derived information. Always rehash and resolve edges against the
-// current file set so same-size edits, new modules and deletions are visible.
-export async function scanProject(cwd) {
+// Recheck directory membership and resolve imports on every pass. Reuse
+// derived symbols only while file identity and high-resolution times agree.
+function validRecord(r) {
+  return typeof r?.digest === "string" && Array.isArray(r.names) && Array.isArray(r.specs) &&
+    typeof r.uncertain === "boolean" && r.names.every(x => typeof x === "string") &&
+    r.specs.every(x => typeof x === "string" && x.startsWith("."));
+}
+export async function scanProject(cwd, changed = []) {
   const root = resolve(cwd);
   const { walk } = await import("../tools/search.mjs");
   const cache = join(tokensaverHome(), "project", hash("v2:" + root) + ".json");
@@ -62,6 +67,9 @@ export async function scanProject(cwd) {
   } catch {}
   const files = new Map(), reverse = new Map(), reasons = new Set();
   const ignored = createGitIgnoreFilter(root);
+  const force = new Set((changed ?? []).map(file => local(root, file)));
+  const now = Date.now();
+  let rehashed = 0, reused = 0, dirty = false;
   let bytes = 0, refreshed = 0, framework = [], commands = [], count = 0;
   for (const abs of walk(root, { ignored, onError: () => reasons.add("unreadable directory") })) {
     const path = local(root, abs);
@@ -70,10 +78,17 @@ export async function scanProject(cwd) {
     if (path !== "package.json" && !canSkeletonize(abs) && !TSJS_EXT.has(extname(abs).toLowerCase()) &&
       !/\.(?:css|svg|html|vue|svelte|rb|sh|cs|kt)$/i.test(abs)) continue;
     try {
-      const size = statSync(abs).size;
+      const stat = statSync(abs, {bigint:true});
+      const size = Number(stat.size);
       if (size > 1048576 || bytes + size > 24 * 1024 * 1024) { reasons.add("size limit"); continue; }
-      const text = readFileSync(abs, "utf8");
       bytes += size;
+      const stamp = [stat.dev, stat.ino, size, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs].join("/");
+      let record = previous?.get(path);
+      if (!validRecord(record)) record = undefined;
+      const age = now - record?.checked;
+      const reuse = path !== "package.json" && !force.has(path) && record?.stamp === stamp &&
+        age >= 0 && age < 300000 && stat.ino !== 0n && stat.ctimeNs > 0n;
+      const text = reuse ? "" : readFileSync(abs, "utf8");
       if (text.includes("\0")) { reasons.add("binary source"); continue; }
       if (path === "package.json") {
         const pkg = JSON.parse(text);
@@ -84,13 +99,17 @@ export async function scanProject(cwd) {
         if (pkg.workspaces || pkg.imports) reasons.add("workspace or aliases");
         continue;
       }
-      const digest = hash(text);
-      let record = previous?.get(path);
-      if (record?.digest !== digest || !Array.isArray(record.names) || !Array.isArray(record.specs) ||
-          typeof record.uncertain !== "boolean" || record.names.some(x => typeof x !== "string") ||
-          record.specs.some(x => typeof x !== "string" || !x.startsWith("."))) {
-        record = await describe(abs, text, digest);
-        refreshed++;
+      if (reuse) reused++;
+      else {
+        const digest = hash(text);
+        rehashed++;
+        if (record?.digest !== digest) {
+          record = await describe(abs, text, digest);
+          refreshed++;
+        }
+        if (record.stamp !== stamp || !(age >= 0 && age < 300000)) dirty = true;
+        record.stamp = stamp;
+        record.checked = now;
       }
       // Test entry points and CLI launchers can load modules indirectly.
       // Keep those tests in the selection even when no static path exists.
@@ -99,7 +118,7 @@ export async function scanProject(cwd) {
       files.set(path, record);
     } catch { reasons.add("unreadable source"); }
   }
-  if (refreshed || previous?.size !== files.size) {
+  if (dirty || refreshed || previous?.size !== files.size) {
     try { writeJsonAtomic(cache, [...files]); } catch { /* optional cache */ }
   }
   const edges = new Map();
@@ -119,7 +138,7 @@ export async function scanProject(cwd) {
     }
     edges.set(file, [...deps]);
   }
-  return { root, files, reverse, edges, commands, framework, reasons, refreshed };
+  return { root, files, reverse, edges, commands, framework, reasons, refreshed, rehashed, reused };
 }
 
 export function affected(project, changed, isTest) {
@@ -159,13 +178,20 @@ function counts(items) {
   return [...map].sort((a,b) => b[1]-a[1]).slice(0,14).map(([x,n]) => x + " " + n).join(", ");
 }
 export async function projectReport(cwd, changed, max = 1800) {
-  const project = await scanProject(cwd);
+  const project = await scanProject(cwd, changed);
   if (changed) {
     const plan = affected(project, changed, project.commands.includes("npm run test:affected") &&
       project.files.has("scripts/run-tests.mjs") ? file => testEntry.test(file) : undefined);
-    return budgetText([plan.full ? "Full suite advised (" + plan.reasons.join(", ") + ")" : "Targeted tests (static candidates)",
-      "Tests (" + plan.tests.length + ") " + plan.tests.join(", "),
-      "Affected (" + plan.files.length + ") " + plan.files.join(", ")].join("\n"), max);
+    const files = new Set(plan.files), tests = new Set(plan.tests);
+    const common = plan.tests.filter(path => files.has(path));
+    const rows = [plan.full ? "Full suite advised (" + plan.reasons.join(", ") + ")" : "Targeted tests (static candidates)"];
+    function list(title, paths) {
+      if (paths.length) rows.push(title + " (" + paths.length + ") " + paths.join(", "));
+    }
+    list("Affected tests", common);
+    list(common.length ? "Other candidate tests" : "Tests", plan.tests.filter(path => !files.has(path)));
+    list(common.length ? "Other affected files" : "Affected", plan.files.filter(path => !tests.has(path)));
+    return budgetText(rows.join("\n"), max);
   }
   const { files, edges, framework, commands, reverse, reasons } = project;
   const paths = [...files.keys()].sort((a,b) => (reverse.get(b)?.size ?? 0) - (reverse.get(a)?.size ?? 0));

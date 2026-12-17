@@ -68,11 +68,17 @@ for (const host of ["claude", "codex"]) {
       writeFileSync(join(cwd, "example.js"), "function run() {\n  hit();\n}\nfunction other() {}\n");
       await client.connect(new StdioClientTransport({
         command: process.execPath, args: [resolve("servers/code-server.mjs")], cwd,
-        env: { ...process.env, TOKENSAVER_HOST: host, TOKENSAVER_HOME: join(cwd, "home") },
+        env: { ...process.env, TOKENSAVER_HOST: host, TOKENSAVER_HOME: join(cwd, "home"),
+          [host === "codex" ? "CODEX_THREAD_ID" : "CLAUDE_CODE_SESSION_ID"]: "integration" },
       }));
       const { tools } = await client.listTools();
       const schema = tools.find((tool) => tool.name === "Search").inputSchema;
       assert.equal(schema.properties.compact.type, "boolean");
+      assert.equal(schema.properties.sparse_lines.type, "boolean");
+      writeFileSync(join(cwd,"large.txt"),"alpha beta gamma delta\n".repeat(90));
+      const numbered = await client.callTool({name:"Search",arguments:{cwd,sparse_lines:true,
+        file_glob_patterns:["large.txt"]}});
+      assert.match(numbered.content[0].text,/line-step="10"[\s\S]*11:alpha/);
       assert.equal(schema.properties.symbol.type, "string");
       const search = async (args) => {
         const result = await client.callTool({ name: "Search", arguments: {
@@ -109,6 +115,21 @@ for (const host of ["claude", "codex"]) {
       const logs = await client.callTool({ name: "Run", arguments: { output: "Error: bad\nError: bad", exit_code: 1 } });
       assert.match(logs.content[0].text, /exit 1\nError: bad \[×2\]/);
       assert.ok(schema.properties.semantic && schema.properties.max_tokens);
+      const batch = { cwd, queries:[{file_glob_patterns:["example.js"]},{symbol:"run"}] };
+      const call = (name, args) => client.callTool({ name, arguments:args }).then(result => {
+        assert.ok(!result.isError, result.content[0].text);
+        return result.content[0].text;
+      });
+      await call("Search",batch);
+      assert.match(await call("Search",{...batch,reuse:true}),/see Search/);
+      const report = {cwd, output:"Error: unit failed\n# fail 1", exit_code:1, compare:"suite"};
+      assert.match(await call("Run",report),/unit failed/);
+      assert.match(await call("Run",report),/1 still present/);
+      const stats = JSON.parse(await call("Inspect",{cwd,stats:true}));
+      assert.ok(stats.tokens.Search.reduced > 0 && stats.tokens.Run.output > 0);
+      assert.equal(stats.estimate.scope,"session");
+      assert.ok(stats.sessionCompression.compared > 0);
+      assert.equal(stats.sessionCompression.operations,stats.globalCompression.operations);
     } finally {
       await client.close();
       rmSync(cwd, { recursive: true, force: true });

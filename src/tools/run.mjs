@@ -2,40 +2,55 @@ import { stripVTControlCharacters } from "node:util";
 import { loadSettings, projectBudget } from "../lib/config.mjs";
 import { apiPreview } from "../lib/structured-summary.mjs";
 import { mcpError, mcpText } from "../lib/errors.mjs";
-import { budgetText } from "../lib/token-budget.mjs";
-import { gitPreview } from "../lib/git-preview.mjs";
+import { budgetText, tokenCount } from "../lib/token-budget.mjs";
+import { hostSessionId, recordMeasurement } from "../lib/compression.mjs";
+import { balanceDiff, gitPreview } from "../lib/git-preview.mjs";
 
-const problem = /\b(?:errors?|exceptions?|fatal|panic|fail(?:ed|ure|ures)?|warnings?|warn|traceback|assertionerror)\b|^\s*(?:not ok |✖|×)|\w+(?:Error|Exception):/i;
+const problem = /\b(?:errors?|exceptions?|fatal|panic|fail(?:ed|ure|ures)?|warnings?|warn|traceback|assertionerror)\b|^\s*(?:not ok |✖|×)|\b\w+(?:Error|Exception):/i;
 const frame = /^\s+(?:at |File "|\.\.\. \d+ more)/;
 const noise = /^(?:ok \d+ - |# Subtest: |✔ |✓ |PASS |npm (?:http|timing|silly) |[ \t]*(?:---|\.\.\.|duration_ms: [\d.]+|type: 'test')\s*$)/;
 const summary = /^(?:# |ℹ )?(?:tests|pass|fail|skipped|cancelled|duration_ms|suites|Test Suites:|Tests:)\b/i;
 
 // Only the host terminal executes commands. Run consumes captured text.
-export async function runOutput({ output, exit_code, kind = "auto", cwd, max_tokens = projectBudget(cwd).run }) {
+export async function runOutput({ output, exit_code, kind = "auto", cwd, max_tokens, compare }, context = {}) {
+  cwd ??= context.cwd;
+  const profile = max_tokens == null ? projectBudget(cwd) : undefined;
+  max_tokens ??= profile.adaptive && exit_code ? 1800 : profile.run;
+  if (compare !== undefined && (typeof compare !== "string" || !compare.trim() || compare.length > 128 ||
+      !["log", "auto"].includes(kind))) return mcpError("Use a named test log (1-128 characters).", "RUN_BAD_ARGS");
+  async function finish(text, save, limited = false) {
+    const result = await budgetText(text, max_tokens);
+    context.measure?.(output, limited || result !== text);
+    if (result === text) save?.();
+    return mcpText(result);
+  }
   if (loadSettings().enabled === false) return mcpError("tokenSaver disabled.", "TOKENSAVER_DISABLED");
   if (typeof output !== "string" || !Number.isInteger(max_tokens) || max_tokens < 64 || max_tokens > 150000)
     return mcpError("Provide output and max_tokens between 64 and 150000.", "RUN_BAD_ARGS");
   if (kind === "auto" || kind === "api") {
     const api = apiPreview(output, kind === "api");
-    if (api) return mcpText(await budgetText((exit_code == null ? "" : "exit " + exit_code + "\n") + api, max_tokens));
+    if (api) return finish((exit_code == null ? "" : "exit " + exit_code + "\n") + api);
   }
   const rows = stripVTControlCharacters(output).split(/\r?\n/).map((line) => line.split("\r").at(-1));
-  const git = gitPreview(rows, kind);
+  const git = compare ? null : gitPreview(rows, kind);
   if (git) {
+    const diff = git[0] === "[diff preview, context omitted]";
     if (exit_code != null) git.unshift("exit " + exit_code);
-    return mcpText(await budgetText(git.join("\n"), max_tokens));
+    const full = git.join("\n");
+    const text = diff ? await balanceDiff(git, max_tokens) : full;
+    return finish(text, undefined, text !== full);
   }
   const groups = new Map(), important = [], regular = [], totals = [];
   let hidden = 0;
   for (let i = 0; i < rows.length; i++) {
     const line = rows[i].trimEnd();
     if (!line) continue;
-    if (summary.test(line) && !problem.test(line.replace(/^# (fail|failed) \d+$/, ""))) {
+    if (summary.test(line) && !problem.test(line.replace(/^(?:# |ℹ )?(?:fail|failed) \d+$/, ""))) {
       totals.push(line);
       continue;
     }
-    if (noise.test(line) && !problem.test(line)) { hidden++; continue; }
     const error = problem.test(line);
+    if (!error && noise.test(line)) { hidden++; continue; }
     const start = i;
     const block = [line];
     if (error) {
@@ -50,26 +65,42 @@ export async function runOutput({ output, exit_code, kind = "auto", cwd, max_tok
     const identity = i > start ? rows.slice(start, i + 1).join("\n") : key;
     const old = groups.get(identity);
     if (old && (error || old.index === i - 1)) { old.n++; old.index = i; continue; }
-    const item = { key, n: 1, index: i };
+    const item = { key, identity, n: 1, index: i };
     groups.set(identity, item);
     (error ? important : regular).push(item);
   }
+  if (profile?.adaptive && important.length) max_tokens = 1800;
   const header = [];
   if (exit_code != null) header.push("exit " + exit_code);
   if (hidden) header.push(hidden + " routine lines omitted");
   const show = (x) => x.key + (x.n > 1 ? " [×" + x.n + "]" : "");
-  const report = [...header, ...important.map(show), ...totals, ...regular.map(show)].join("\n");
-  return mcpText(await budgetText(report || "(no output)", max_tokens));
+  let delta;
+  if (compare) {
+    const { testDelta } = await import("../lib/test-delta.mjs");
+    delta = testDelta({ cwd, compare, scope: [context.cli ? "cli" : "mcp", context.contextId],
+      important, regular, show });
+    if (delta?.summary) header.push(delta.summary);
+  }
+  const report = [...header, ...(delta?.errors ?? important.map(show)), ...totals,
+    ...(delta?.details ?? regular.map(show))].join("\n");
+  return finish(report || "(no output)", delta?.save);
 }
 
-export async function filterStdin() {
+export async function filterStdin({ compare, stats } = {}) {
   let text = "";
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) {
     text += chunk;
     if (text.length > 16 * 1024 * 1024) throw Error("Input exceeds the 16 MiB log limit");
   }
-  const out = await runOutput({ output: text });
+  let limited;
+  const out = await runOutput({ output: text, compare }, { cli: true, measure: (_, cut) => { limited = cut; } });
+  if (!out.isError) {
+    const after = await tokenCount(out.content[0].text);
+    const before = stats || text.length <= 262144 ? await tokenCount(text) : undefined;
+    recordMeasurement({ tool: "CLI", before, output: after, limited, skipped: before == null }, hostSessionId());
+    if (stats) console.error(JSON.stringify({ encoding: "o200k_base", before, after, limited }));
+  }
   console.log(out.content[0].text);
   if (out.isError) process.exitCode = 1;
 }
