@@ -6,10 +6,10 @@
 // deactivate         — restore the previous base URL (or remove ours)
 // status             — show daemon liveness + active routing
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadSettings, saveSettings } from "../lib/config.mjs";
+import { loadSettings, saveSettings, writeFileAtomic } from "../lib/config.mjs";
 import { claudeConfigDir } from "../lib/claude-settings.mjs";
 import { readRouterState, daemonStatus, healthCheck } from "../router/state.mjs";
 
@@ -33,11 +33,7 @@ function readClaudeSettings() {
 }
 
 function writeClaudeSettings(value) {
-  const file = claudeSettingsPath();
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
-  renameSync(tmp, file);
+  writeFileAtomic(claudeSettingsPath(), JSON.stringify(value, null, 2) + "\n");
 }
 
 export function isLoopbackUrl(url) {
