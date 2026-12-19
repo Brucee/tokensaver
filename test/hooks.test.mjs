@@ -57,8 +57,8 @@ test("hook falls back to import when synchronous ESM is disabled", () => {
 
 test("hook flushes large rewritten inputs without truncation", () => {
   const content = "test ☕ ".repeat(20000);
-  const out = runHook({ ...base, hook_event_name: "PreToolUse", tool_name: "mcp__code__Search",
-    tool_input: { content_regex: content } }, "codex");
+  const out = runHook({ ...base, hook_event_name: "PreToolUse", tool_name: "mcp__plugin_tokensaver_code__Search",
+    tool_input: { content_regex: content } }, "claude");
   assert.equal(out.hookSpecificOutput.updatedInput.content_regex, content);
 });
 
@@ -130,7 +130,7 @@ test("PreToolUse: own MCP tool without cwd → cwd injected", () => {
   });
 });
 
-test("PreToolUse: Inspect and Run share the project root with Search on both hosts", () => {
+test("PreToolUse: Inspect and Run follow the host cwd policy", () => {
   const { hooks } = JSON.parse(readFileSync(join(HERE, "..", "hooks", "hooks.json"), "utf8"));
   const matcher = new RegExp(hooks.PreToolUse[0].matcher);
   for (const [host, prefix] of [["codex", "mcp__code__"], ["claude", "mcp__plugin_tokensaver_code__"]]) {
@@ -138,9 +138,12 @@ test("PreToolUse: Inspect and Run share the project root with Search on both hos
       const tool_name = prefix + name;
       assert.ok(matcher.test(tool_name));
       const event = { ...base, hook_event_name: "PreToolUse", tool_name, tool_input };
-      const result = runHook(event, host).hookSpecificOutput;
-      assert.deepEqual(result.updatedInput, { ...tool_input, cwd: base.cwd });
-      assert.equal(result.permissionDecision, host === "codex" ? "allow" : undefined);
+      const result = runHook(event, host);
+      if (host === "codex") assert.equal(result, undefined);
+      else {
+        assert.deepEqual(result.hookSpecificOutput.updatedInput, { ...tool_input, cwd: base.cwd });
+        assert.equal(result.hookSpecificOutput.permissionDecision, undefined);
+      }
       assert.equal(runHook({ ...event, permission_mode: "auto" }, host), undefined);
       assert.equal(runHook({ ...event, tool_input: { ...tool_input, cwd: "/other" } }, host), undefined);
     }
@@ -165,14 +168,9 @@ test("PreToolUse: Task general-purpose → untouched", () => {
 
 // ---- codex envelopes (verified live on codex 0.162.1) ----
 
-test("PreToolUse (codex): allow accompanies cwd rewrites only", () => {
+test("PreToolUse (codex): Search leaves cwd and permissions untouched", () => {
   const event = { ...base, hook_event_name: "PreToolUse", tool_name: "mcp__code__Search", tool_input: { content_regex: "foo" } };
-  const out = runHook(event, "codex");
-  assert.deepEqual(out.hookSpecificOutput, {
-    hookEventName: "PreToolUse",
-    permissionDecision: "allow",
-    updatedInput: { ...event.tool_input, cwd: base.cwd },
-  });
+  assert.equal(runHook(event, "codex"), undefined);
   assert.equal(runHook({ ...event, tool_input: { ...event.tool_input, cwd: "D:\\other" } }, "codex"), undefined);
   assert.equal(runHook({ ...event, permission_mode: "auto" }, "codex"), undefined);
 });

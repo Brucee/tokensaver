@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, relative, isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
+import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -136,3 +138,34 @@ for (const host of ["claude", "codex"]) {
     }
   });
 }
+
+test("Codex MCP resolves omitted cwd from roots, falling back to the server directory", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "ts-roots-"));
+  const client = new Client({ name: "roots-test", version: "1" }, { capabilities: { roots: {} } });
+  try {
+    const roots = ["first", "second"].map(name => {
+      const dir = join(cwd, name);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "marker.txt"), name);
+      return { uri: pathToFileURL(dir).href };
+    });
+    writeFileSync(join(cwd, "marker.txt"), "fallback");
+    client.setRequestHandler(ListRootsRequestSchema, () => ({ roots }));
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [resolve("servers/code-server.mjs")], cwd,
+      env: { ...process.env, TOKENSAVER_HOST: "codex", TOKENSAVER_HOME: join(cwd, "home") },
+    }));
+    const search = async args => {
+      const result = await client.callTool({ name: "Search", arguments: { file_glob_patterns: ["marker.txt"], ...args } });
+      assert.ok(!result.isError, JSON.stringify(result));
+      return result.content[0].text;
+    };
+    assert.match(await search({}), /1:first/);
+    assert.match(await search({ cwd: join(cwd, "second") }), /1:second/);
+    roots.length = 0;
+    assert.match(await search({}), /1:fallback/);
+  } finally {
+    await client.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

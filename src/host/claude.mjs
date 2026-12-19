@@ -57,6 +57,7 @@ export const capabilities = {
   postCompactDigest: true, // PreCompact/PostCompact + preservedMessages
   router: true,            // ANTHROPIC_BASE_URL loopback daemon
   userMessage: true,       // hook systemMessage is shown to the user
+  rewriteToolInput: true,  // PreToolUse updatedInput is applied on its own, the permission flow unchanged
 };
 
 export default { name, homeDir, legacyHome, normalizeHookInput, hostSettingsFile, toolNames, capabilities, isCodeModeCall };
