@@ -79,7 +79,7 @@ The review selects up to 7 lenses. On Codex it respects the concurrency limit re
 - `UserPromptSubmit` — updates savings accounting; on Claude Code, derives the session title.
 - `PreToolUse`, `Stop`, `SubagentStop` — incremental savings accounting from the transcript (subagent usage merged per agent).
 - `PreCompact` / `PostCompact` track compaction count and duration. `SessionStart` delivers recovery context after compaction.
-- `PreToolUse` also suggests `Search`/`Edit`/`Sql` for equivalent shell operations. On Windows Codex, PowerShell file operations and `apply_patch` receive the corresponding MCP hints. Outside auto mode the hook fills in a missing `cwd` for all five tokenSaver tools and redirects Claude's built-in Explore agent to `tokensaver:explore`. In auto mode the MCP server resolves a missing `cwd`.
+- `PreToolUse` also suggests `Search`/`Edit`/`Sql` for equivalent shell operations. On Windows Codex, PowerShell file operations and `apply_patch` receive the corresponding MCP hints. On Claude Code outside auto mode the hook fills in a missing `cwd` for all five tokenSaver tools and redirects Claude's built-in Explore agent to `tokensaver:explore`. On Codex the hook never rewrites tool inputs or approves calls. On Codex and in Claude auto mode, the MCP server uses the first local project root reported by the client, falling back to its working directory. Pass `cwd` explicitly to select another project.
 - `StopFailure` exits silently.
 
 Hooks read one JSON event from stdin. They write JSON only when the host needs a response and otherwise exit silently. A complete event can be processed while the host keeps the input pipe open.
@@ -372,6 +372,8 @@ A plugin install does not put `tokensaver` on your `PATH`: run `node "$CLAUDE_PL
 
 Select the CLI host explicitly: in Bash use `TOKENSAVER_HOST=codex tokensaver savings`; in PowerShell use `$env:TOKENSAVER_HOST = "codex"; tokensaver savings`. Use `claude` for Claude Code. `CODEX_HOME` relocates the Codex configuration root; `TOKENSAVER_HOME` overrides plugin state and the Codex SQL-policy file. Claude SQL policy remains in `CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`).
 
+Claude Code enables `defaultAgent`, `autoSessionTitle` and `spinnerVerbs` by default. The agent directs work through tokenSaver tools for token savings. Keeping titles and spinner messages enabled preserves the existing session experience across updates. Disable each independently with `tokensaver settings --set <key> false`. Settings updates preserve symbolic links to shared files.
+
 ### Router (optional)
 
 A loopback daemon can put other providers behind Claude Code's Anthropic API:
@@ -427,6 +429,11 @@ Layout: `servers/` MCP server, `src/tools/` tool implementations, `src/lib/` sha
 ## Bug reports
 
 [Open an issue](https://github.com/Brucee/tokensaver/issues) with your host and version (`claude --version` or `codex --version`), plugin version (`tokensaver status` with the correct host), OS, what you ran, and the relevant log/transcript snippet with secrets removed. For MCP failures also attach `tokensaver doctor` output.
+
+## Contributors
+
+- Thanks to [Anupam Mediratta (@anu-agent)](https://github.com/anu-agent) for the dependency security update in [#1](https://github.com/Brucee/tokensaver/pull/1).
+- Thanks to [Alessandro Lamberti (@alessandrolamberti)](https://github.com/alessandrolamberti) for preserving shared settings and fixing Codex installation in [#2](https://github.com/Brucee/tokensaver/pull/2), and for keeping Codex hooks advisory in [#3](https://github.com/Brucee/tokensaver/pull/3).
 
 ## License
 

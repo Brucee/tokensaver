@@ -26,6 +26,10 @@ You can send a PR directly, without an issue, for:
 4. For user-facing changes, update the README and summarize the change in your pull request for the release notes.
 5. Reference the related issue in the PR description (`Closes #123`).
 
+## Maintainer checklist
+
+Before starting work and again before each release, run `gh pr list --state open --limit 100` or check [open pull requests](https://github.com/Brucee/tokensaver/pulls). Read related changes and comments before implementing overlapping work. Acknowledge contributions and explain which parts were adopted or deferred. Preserve commit authorship and credit contributors by GitHub handle and PR link in the changelog and release notes.
+
 ## Code style
 
 - Plain, readable JavaScript (ES modules, Node >= 22.16). No bundled, minified or obfuscated code.
