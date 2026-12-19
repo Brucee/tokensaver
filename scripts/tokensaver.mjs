@@ -221,6 +221,10 @@ async function main() {
     console.log(usage());
     process.exit(cmd == null ? 2 : 0);
   }
+  if (["map", "impact", "run", "doctor", "review-diff"].includes(cmd)) {
+    const { useRuntime } = await import("./runtime.mjs");
+    useRuntime(); // Never run npm from the CLI.
+  }
   const rest = argv.slice(1);
   switch (cmd) {
     case "status":

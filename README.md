@@ -47,9 +47,9 @@ codex plugin marketplace add Brucee/tokensaver
 codex plugin add tokensaver@tokensaver-marketplace
 ```
 
-On first use Codex asks you to review the plugin's hooks — open `/hooks` and trust them once (they are re-verified whenever `hooks.json` changes).
+Codex checks the installed plugin contents. After installation or an update, open `/hooks` and review changed hooks even if `hooks.json` stayed the same. In Codex CLI 0.179, pressing `t` on the events screen trusts **all pending hooks across plugins**. Use it only after reviewing the entire list.
 
-On first load the MCP server installs its npm dependencies once (network needed for ~30s), then everything is cached and works offline.
+On first load the MCP server installs its npm dependencies. On Codex, use Node 22.16+ LTS or 24+ and keep `TOKENSAVER_HOME` outside the plugin. Dependencies live under `$CODEX_HOME/tokensaver/runtime` (by default `~/.codex/tokensaver/runtime`) or `$TOKENSAVER_HOME/runtime` if set. The first install needs npm registry access or a populated npm cache. Compatible releases reuse the same files offline. This keeps npm from changing the plugin after approval. Claude Code still installs dependencies inside the plugin.
 
 ### What differs on Codex
 
@@ -353,7 +353,7 @@ codex plugin marketplace upgrade tokensaver-marketplace
 if ($LASTEXITCODE -eq 0) { codex plugin add tokensaver@tokensaver-marketplace }
 ```
 
-The new version takes effect on the next session restart. If Codex hook definitions changed, trust them again in `/hooks`. The plugin checks GitHub once a day at session start and, when a newer version exists, shows a reminder at most every 3 days. Disable that notification with `tokensaver settings --set updateCheck false`, selecting the host as described below.
+The new version takes effect on the next session restart. Codex may request review in `/hooks` after any plugin update. Restart sessions that still report stale approvals. The plugin checks GitHub once a day at session start and, when a newer version exists, shows a reminder at most every 3 days. Disable that notification with `tokensaver settings --set updateCheck false`, selecting the host as described below.
 
 ## CLI
 

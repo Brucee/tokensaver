@@ -24,4 +24,4 @@ codex plugin marketplace upgrade tokensaver-marketplace
 if ($LASTEXITCODE -eq 0) { codex plugin add tokensaver@tokensaver-marketplace }
 ```
 
-If it reports a newer version was installed, tell the user the update applies on the next session restart (and that on Codex the plugin hooks must be trusted again in `/hooks` if `hooks.json` changed). If it reports "already up to date" or the same version, say so plainly.
+If it reports a newer version was installed, tell the user the update applies on the next session restart (and that Codex may require review in `/hooks` after any plugin update, even with unchanged hook definitions). If it reports "already up to date" or the same version, say so plainly.

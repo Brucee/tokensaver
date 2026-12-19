@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, chmodSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, cpSync, copyFileSync, writeFileSync, readFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,9 @@ test("ensure-deps installs with --no-bin-links", { skip: process.platform === "w
     // A plugin root without node_modules, so the install runs.
     const plugin = join(dir, "plugin");
     mkdirSync(join(plugin, "scripts"), { recursive: true });
-    for (const f of ["ensure-deps.cjs", "node-launcher.cjs", "node-launcher-constants.cjs"]) {
+    cpSync(join(ROOT, "src", "host"), join(plugin, "src", "host"), { recursive: true });
+    copyFileSync(join(ROOT, "package-lock.json"), join(plugin, "package-lock.json"));
+    for (const f of ["runtime.mjs", "ensure-deps.cjs", "node-launcher.cjs", "node-launcher-constants.cjs"]) {
       copyFileSync(join(ROOT, "scripts", f), join(plugin, "scripts", f));
     }
     copyFileSync(join(ROOT, "package.json"), join(plugin, "package.json"));
@@ -28,7 +30,7 @@ test("ensure-deps installs with --no-bin-links", { skip: process.platform === "w
     chmodSync(join(bin, "npm"), 0o755);
     const r = spawnSync(process.execPath, [join(plugin, "scripts", "ensure-deps.cjs")], {
       encoding: "utf8",
-      env: { ...process.env, PATH: bin + delimiter + process.env.PATH, TOKENSAVER_NODE: process.execPath },
+      env: { ...process.env, TOKENSAVER_HOST: "claude", PATH: bin + delimiter + process.env.PATH, TOKENSAVER_NODE: process.execPath },
     });
     assert.equal(r.status, 1, r.stderr);
     const args = readFileSync(argsFile, "utf8").trim().split("\n");
