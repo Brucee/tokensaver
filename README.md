@@ -6,11 +6,13 @@
 
 tokenSaver runs on your machine and requires no separate account or subscription. It sends no telemetry. The first dependency install and optional daily GitHub update check need a network connection. Tools that you configure to use remote databases or model providers connect to those services.
 
-## What's new in 1.0.17
+## What's new in 1.0.18
 
-- **Search keeps every matching file visible.** When fewer than 12 files match a broad regex [search](#search-limits-and-settings), a file with many hits shows more of them only while the whole result still fits the output budget. In 1.0.16 one such file could push the files after it out of the output.
+- **Codex hooks leave permissions to you.** The server resolves a missing `cwd`. Pass it explicitly to select a different project in a multi-root workspace.
+- **Shared settings stay linked.** Updates preserve symbolic links and keep the existing Claude Code defaults.
+- First-run installation avoids executable links that can prevent Codex hooks from loading. The lockfile updates `cross-spawn` to 7.1.2 for Windows.
 
-[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.17)
+[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.18)
 
 ## Try it in a project
 

@@ -16,7 +16,7 @@ import { runInspect } from "../src/tools/inspect.mjs";
 
 const server = new McpServer({
   name: "tokensaver-code",
-  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.17",
+  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.18",
 });
 
 // Base directory when the call carries no cwd (the PreToolUse hook does not
