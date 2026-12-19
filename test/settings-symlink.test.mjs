@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, lstatSync, symlinkSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, lstatSync, symlinkSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -89,7 +89,7 @@ test("SessionStart with agent and spinner disabled registers the status line thr
     writeFileSync(join(t.home, "settings.json"), JSON.stringify({ defaultAgent: false, spinnerVerbs: false }));
     sessionStart(t);
     assert.ok(lstatSync(t.link).isSymbolicLink(), "settings.json is still a link");
-    assert.ok(!existsSync(join(t.config, "settings.json.tmp-" + process.pid)));
+    assert.deepEqual(readdirSync(dirname(t.shared)), ["settings.json"]);
     const s = JSON.parse(readFileSync(t.shared, "utf8"));
     assert.match(s.statusLine.command, /status-line\.cjs/);
     assert.equal(s.agent, "my-agent");
@@ -108,5 +108,25 @@ test("SessionStart with defaults sets tokensaver:code through the link", () => {
     assert.equal(JSON.parse(readFileSync(t.shared, "utf8")).agent, "tokensaver:code");
   } finally {
     rmSync(t.root, { recursive: true, force: true });
+  }
+});
+
+test("relative link chains retain both links and cycles fail without replacing either link", () => {
+  const root = mkdtempSync(join(tmpdir(), "ts-chain-"));
+  try {
+    const link = join(root, "first");
+    const next = join(root, "second");
+    symlinkSync("second", link);
+    symlinkSync("target", next);
+    writeFileAtomic(link, "ok");
+    assert.equal(readFileSync(join(root, "target"), "utf8"), "ok");
+    assert.ok(lstatSync(next).isSymbolicLink());
+    rmSync(next);
+    symlinkSync("first", next);
+    assert.throws(() => writeFileAtomic(link, "bad"), /Too many symbolic links|ELOOP/);
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.ok(lstatSync(next).isSymbolicLink());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

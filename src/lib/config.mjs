@@ -1,7 +1,7 @@
 // tokenSaver configuration: data dir, settings, per-project feature flags.
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync, rmdirSync, realpathSync, readlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync, rmdirSync, lstatSync, readlinkSync, unlinkSync } from "node:fs";
 import { getHost } from "../host/index.mjs";
 
 const HOME_ENV = "TOKENSAVER_HOME";
@@ -82,26 +82,27 @@ function readJsonSafe(path) {
 // replace the link itself with a regular file (and silently detach a settings
 // file shared through a dotfiles repo or between config dirs), so follow it.
 function writeTarget(path) {
-  try {
-    return realpathSync(path);
-  } catch {
-    // Missing file: write it in place. A dangling link: create its target.
-    try {
-      return resolve(dirname(path), readlinkSync(path));
-    } catch {
-      return path;
-    }
+  for (let depth = 0; depth < 40; depth++) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat?.isSymbolicLink()) return { target: path, mode: stat ? stat.mode & 0o777 : 0o600 };
+    path = resolve(dirname(path), readlinkSync(path));
   }
+  throw new Error("Too many symbolic links resolving settings file");
 }
 
-// Atomic replace (temp file + rename in the target's own directory) that keeps
-// symlinks in place.
 export function writeFileAtomic(path, text) {
-  const target = writeTarget(path);
+  const { target, mode } = writeTarget(path);
   mkdirSync(dirname(target), { recursive: true });
-  const tmp = target + ".tmp-" + process.pid;
-  writeFileSync(tmp, text);
-  renameSync(tmp, target);
+  const tmp = target + ".tmp-" + process.pid + "-" + Math.random().toString(36).slice(2);
+  try {
+    writeFileSync(tmp, text, { flag: "wx", mode });
+    renameSync(tmp, target);
+  } catch (error) {
+    if (error.code !== "EEXIST") {
+      try { unlinkSync(tmp); } catch { /* Preserve the original error. */ }
+    }
+    throw error;
+  }
 }
 
 export function writeJsonAtomic(path, value) {
