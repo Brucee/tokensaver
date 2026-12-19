@@ -6,13 +6,12 @@
 
 tokenSaver runs on your machine and requires no separate account or subscription. It sends no telemetry. The first dependency install and optional daily GitHub update check need a network connection. Tools that you configure to use remote databases or model providers connect to those services.
 
-## What's new in 1.0.18
+## What's new in 1.0.19
 
-- **Codex hooks leave permissions to you.** The server resolves a missing `cwd`. Pass it explicitly to select a different project in a multi-root workspace.
-- **Shared settings stay linked.** Updates preserve symbolic links and keep the existing Claude Code defaults.
-- First-run installation avoids executable links that can prevent Codex hooks from loading. The lockfile updates `cross-spawn` to 7.1.2 for Windows.
+- **Codex installs dependencies outside the plugin.** The first MCP startup leaves the reviewed files unchanged. Updating the plugin itself can still require approval in `/hooks`.
+- **Compatible releases reuse installed dependencies offline.** Claude Code continues to install them inside the plugin.
 
-[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.18)
+[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.19)
 
 ## Try it in a project
 
