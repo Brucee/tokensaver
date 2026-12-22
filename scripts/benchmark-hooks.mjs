@@ -84,7 +84,8 @@ try {
         appendFileSync(transcript, pair.map(payload => JSON.stringify({ type: "response_item", payload }) + "\n").join(""));
       }
       const input = JSON.stringify({
-        cwd, session_id: key, transcript_path: transcript, hook_event_name: event,
+        // A reminder is shown once per session: time the path that prints it.
+        cwd, session_id: key === "shell" ? key + i : key, transcript_path: transcript, hook_event_name: event,
         ...(event === "UserPromptSubmit" ? { prompt: "Improve startup" } : {}),
         ...(tool ? { tool_name: tool, tool_input: tool === "Bash" ? { command: "grep item file.js" } : { file_glob_patterns: ["file.js"] } } : {}),
       });

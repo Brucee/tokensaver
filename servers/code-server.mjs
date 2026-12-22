@@ -16,7 +16,14 @@ import { runInspect } from "../src/tools/inspect.mjs";
 
 const server = new McpServer({
   name: "tokensaver-code",
-  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.19",
+  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.20",
+}, {
+  // Code Mode lists servers by name only: without this text the model does not
+  // know what they offer. It costs context in every session, so keep it short.
+  instructions: "Compact file, database and log tools, also for use inside scripts. " +
+    "Search instead of cat/grep: symbol or path#N-M for known code, summary:true to outline large files, queries to batch lookups. " +
+    "Edit: batch changes across files. Sql: schemas and queries. " +
+    "Run: in a script, pass long command output and return only its result. Return only what the next step needs.",
 });
 
 // Base directory when the call carries no cwd (the PreToolUse hook does not

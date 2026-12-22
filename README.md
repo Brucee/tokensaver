@@ -6,12 +6,13 @@
 
 tokenSaver runs on your machine and requires no separate account or subscription. It sends no telemetry. The first dependency install and optional daily GitHub update check need a network connection. Tools that you configure to use remote databases or model providers connect to those services.
 
-## What's new in 1.0.19
+## What's new in 1.0.20
 
-- **Codex installs dependencies outside the plugin.** The first MCP startup leaves the reviewed files unchanged. Updating the plugin itself can still require approval in `/hooks`.
-- **Compatible releases reuse installed dependencies offline.** Claude Code continues to install them inside the plugin.
+- Claude Code Mode sessions now receive a short description of the tokenSaver tools. Before, the model saw only the server name.
+- Shell and built-in tool reminders appear once per suggested tool in each session or subagent, and again after compaction.
+- The MCP server recognizes a Codex installation from its own location. State, settings and SQL policy then come from the Codex home.
 
-[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.19)
+[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.20)
 
 ## Try it in a project
 
@@ -80,7 +81,7 @@ The review selects up to 7 lenses. On Codex it respects the concurrency limit re
 - `UserPromptSubmit` — updates savings accounting; on Claude Code, derives the session title.
 - `PreToolUse`, `Stop`, `SubagentStop` — incremental savings accounting from the transcript (subagent usage merged per agent).
 - `PreCompact` / `PostCompact` track compaction count and duration. `SessionStart` delivers recovery context after compaction.
-- `PreToolUse` also suggests `Search`/`Edit`/`Sql` for equivalent shell operations. On Windows Codex, PowerShell file operations and `apply_patch` receive the corresponding MCP hints. On Claude Code outside auto mode the hook fills in a missing `cwd` for all five tokenSaver tools and redirects Claude's built-in Explore agent to `tokensaver:explore`. On Codex the hook never rewrites tool inputs or approves calls. On Codex and in Claude auto mode, the MCP server uses the first local project root reported by the client, falling back to its working directory. Pass `cwd` explicitly to select another project.
+- `PreToolUse` also suggests `Search`/`Edit`/`Sql` for equivalent shell operations, once per suggested tool in each session or subagent and again after compaction. On Windows Codex, PowerShell file operations and `apply_patch` receive the corresponding MCP hints. On Claude Code outside auto mode the hook fills in a missing `cwd` for all five tokenSaver tools and redirects Claude's built-in Explore agent to `tokensaver:explore`. On Codex the hook never rewrites tool inputs or approves calls. On Codex and in Claude auto mode, the MCP server uses the first local project root reported by the client, falling back to its working directory. Pass `cwd` explicitly to select another project.
 - `StopFailure` exits silently.
 
 Hooks read one JSON event from stdin. They write JSON only when the host needs a response and otherwise exit silently. A complete event can be processed while the host keeps the input pipe open.

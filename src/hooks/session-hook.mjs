@@ -2,16 +2,16 @@
 // hooks/hooks.json) from a single process, selected by hook_event_name in
 // the stdin JSON envelope. Never throws; exits 0.
 import { rememberClaudeCall, sweepClaudeCalls } from "../lib/claude-call.mjs";
-import { acquireGuard } from "../lib/local-cache.mjs";
+import { acquireGuard, sweepCache } from "../lib/local-cache.mjs";
 import { readHookInput, writeHookOutput } from "../lib/hookio.mjs";
-import { loadSettings, loadProjectFlags } from "../lib/config.mjs";
+import { loadSettings, loadProjectFlags, tokensaverHome } from "../lib/config.mjs";
 import { updateSessionFromTranscript, loadSessionState, saveSessionState, sessionStatsSummary } from "../lib/savings.mjs";
 import { createRequire } from "node:module";
 import { getHost, bindHost } from "../host/index.mjs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
 // Keep event-specific modules off the common path. Use the same loader as
 // the launcher so a single prompt does not have to initialize both loaders.
@@ -86,6 +86,35 @@ function editBatchingNudge(toolInput, sessionId) {
     if (notify) return "Consider batching changes across files in one Edit using edits[].";
   } catch { /* Optional reminder. */ }
   finally { release(); }
+}
+
+// Every reminder stays in the context and is read again on each turn. Give one
+// per suggested tool and context: subagents do not see their parent's.
+const REMINDER_TTL_MS = 7 * 24 * 60 * 60_000;
+const reminderDir = () => join(tokensaverHome(), "reminders");
+function reminderPath(input, tool) {
+  const key = JSON.stringify([input.session_id, input.agent_id ?? null, tool]);
+  return join(reminderDir(), process.getBuiltinModule("node:crypto").createHash("sha256").update(key).digest("base64url") + ".json");
+}
+function firstReminder(input, message) {
+  if (!input.session_id) return true;
+  const { search, edit, sql } = ownTools();
+  const tool = [search, edit, sql].find((name) => message.includes(name));
+  try {
+    mkdirSync(reminderDir(), { recursive: true });
+    // Exclusive creation: parallel hooks cannot both be first.
+    writeFileSync(reminderPath(input, tool), "{}", { flag: "wx" });
+    return true;
+  } catch (e) {
+    return e.code !== "EEXIST";
+  }
+}
+// Compaction drops the earlier reminders, so allow them once more.
+function resetReminders(input) {
+  const { search, edit, sql } = ownTools();
+  for (const tool of [search, edit, sql]) {
+    try { unlinkSync(reminderPath(input, tool)); } catch { /* Not shown yet. */ }
+  }
 }
 
 function reminderText() {
@@ -196,6 +225,7 @@ function handlePreToolUse(input, settings) {
   // Built-in search/edit tools → nudge toward our fused tools.
   const builtin = classifyBuiltinTool(toolName);
   if (builtin) {
+    if (!firstReminder(input, builtin)) return undefined;
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -236,7 +266,7 @@ function handlePreToolUse(input, settings) {
   if ((toolName === "Bash" || toolName === "PowerShell") && typeof toolInput.command === "string") {
     const ps = toolName === "PowerShell" || (HOST.name === "codex" && process.platform === "win32");
     const msg = classifyBash(toolInput.command, toolName, ps);
-    if (msg) {
+    if (msg && firstReminder(input, msg)) {
       return {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -360,6 +390,8 @@ async function dispatch(rawInput) {
     let sessionStartTip, recovery;
     try {
       if (input.hook_event_name === "SessionStart") {
+        if (input.source === "compact") resetReminders(input);
+        sweepCache(reminderDir(), REMINDER_TTL_MS, Infinity);
         // Host-settings writes (statusline, spinner verbs, default agent) are
         // Claude-specific until the Codex config surface is mapped.
         if (HOST.capabilities.hostSettings) {

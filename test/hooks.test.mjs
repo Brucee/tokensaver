@@ -7,6 +7,7 @@ import { readHookEnvelope } from "../src/lib/hookio.mjs";
 import { readFileSync, writeFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
+import { randomUUID } from "node:crypto";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOK = join(HERE, "..", "scripts", "session-hook.cjs");
@@ -22,7 +23,8 @@ function runHook(payload, host) {
   return out === "" ? undefined : JSON.parse(out);
 }
 
-const base = { session_id: "s1", transcript_path: "t.jsonl", cwd: "C:\\proj" };
+// Each event built from base is a new session, because reminders appear once per session.
+const base = { get session_id() { return randomUUID(); }, transcript_path: "t.jsonl", cwd: "C:\\proj" };
 
 test("reads fragmented UTF-8 once and replies before the host closes stdin", async () => {
   const input = new PassThrough();
@@ -107,6 +109,25 @@ test("PreToolUse: sed -i → Edit nudge", () => {
 test("PreToolUse: sqlite3 → Sql nudge", () => {
   const out = runHook({ ...base, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "sqlite3 db.sqlite 'select 1'" } });
   assert.match(out.hookSpecificOutput.additionalContext, /Sql/);
+});
+
+test("PreToolUse: one reminder per suggested tool, session and subagent, again after compaction", () => {
+  const session = { ...base };
+  const shell = (command, extra) => runHook({ ...session, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, ...extra })
+    ?.hookSpecificOutput.additionalContext;
+  assert.match(shell("cat a.ts"), /Search/);
+  assert.equal(shell("grep x b.ts"), undefined);
+  assert.equal(runHook({ ...session, hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: "a.ts" } }), undefined);
+  assert.match(shell("sed -i 's/a/b/' f.txt"), /Edit/);
+  assert.match(shell("sqlite3 db.sqlite 'select 1'"), /Sql/);
+  assert.match(shell("cat a.ts", { agent_id: "child" }), /Search/);
+  assert.equal(shell("cat a.ts", { agent_id: "child" }), undefined);
+  assert.match(shell("cat a.ts", { session_id: randomUUID() }), /Search/);
+  runHook({ ...session, hook_event_name: "SessionStart", source: "resume" });
+  assert.equal(shell("cat a.ts"), undefined);
+  runHook({ ...session, hook_event_name: "SessionStart", source: "compact" });
+  assert.match(shell("cat a.ts"), /Search/);
+  assert.equal(shell("cat a.ts"), undefined);
 });
 
 test("PreToolUse: git/npm/build → silent", () => {

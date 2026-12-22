@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readdirSync, symlinkSync, unlinkSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, relative, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { tokenCount } from "../src/lib/token-budget.mjs";
 
 test("MCP stdio: discovery, Search, Edit, SQLite and live settings", { timeout: 20_000 }, async () => {
   const parent = resolve(tmpdir());
@@ -58,6 +59,33 @@ test("MCP stdio: discovery, Search, Edit, SQLite and live settings", { timeout: 
     await client.close();
     const rel = relative(parent, cwd);
     assert.ok(rel && !rel.startsWith("..") && !isAbsolute(rel));
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+});
+
+test("MCP stdio: short instructions, and a server installed under .codex is Codex without markers", { timeout: 20_000 }, async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "ts-codex-server-"));
+  const plugin = join(cwd, ".codex", "plugins", "tokensaver");
+  const client = new Client({ name: "codex-location-test", version: "1.0.0" });
+  try {
+    for (const dir of ["servers", "src"]) cpSync(resolve(dir), join(plugin, dir), { recursive: true });
+    cpSync(resolve("package.json"), join(plugin, "package.json"));
+    symlinkSync(resolve("node_modules"), join(plugin, "node_modules"), "junction");
+    writeFileSync(join(cwd, "example.txt"), "needle\n");
+    const env = { ...process.env, TOKENSAVER_HOME: join(cwd, "home") };
+    for (const key of ["TOKENSAVER_HOST", "CODEX_HOME", "CODEX_CLI", "CODEX_CI", "CLAUDE_PLUGIN_ROOT"]) delete env[key];
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [join(plugin, "servers", "code-server.mjs")], cwd, env,
+    }));
+    const text = client.getInstructions();
+    for (const name of ["Search", "Edit", "Sql", "Run"]) assert.match(text, new RegExp("\\b" + name + "\\b"));
+    assert.ok(await tokenCount(text) <= 120, "instructions are paid for in every session");
+    const result = await client.callTool({ name: "Search", arguments: { cwd, file_glob_patterns: ["example.txt"] } });
+    assert.ok(!result.isError);
+    assert.deepEqual(readdirSync(join(cwd, "home", "compression")), ["codex"]);
+  } finally {
+    await client.close();
+    unlinkSync(join(plugin, "node_modules")); // Remove the junction itself before the tree.
     rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 });

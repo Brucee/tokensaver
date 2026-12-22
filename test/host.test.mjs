@@ -23,6 +23,17 @@ test("detectHost: codex plugin-root path betrays compat CLAUDE_PLUGIN_ROOT", () 
   );
 });
 
+test("detectHost: the installed location decides without environment markers", () => {
+  const codexFile = "C:\\Users\\u\\.codex\\plugins\\cache\\mkt\\plug\\1.0\\src\\host\\index.mjs";
+  const claudeFile = "/home/u/.claude/plugins/cache/mkt/plug/1.0/src/host/index.mjs";
+  assert.equal(detectHost({}, undefined, codexFile), "codex");
+  assert.equal(detectHost({ CLAUDE_PLUGIN_ROOT: "" }, undefined, codexFile), "codex");
+  assert.equal(detectHost({}, undefined, claudeFile), "claude");
+  // Explicit signals still win over the location.
+  assert.equal(detectHost({ TOKENSAVER_HOST: "claude" }, undefined, codexFile), "claude");
+  assert.equal(detectHost({ CLAUDE_PLUGIN_ROOT: "/home/u/.claude/plugins/x" }, undefined, codexFile), "claude");
+});
+
 test("detectHost: codex-only envelope fields (turn_id, rollout transcript)", () => {
   // Verified shape from codex-cli 0.162.1 hook dumps.
   assert.equal(detectHost({}, { turn_id: "01a", hook_event_name: "Stop" }), "codex");
