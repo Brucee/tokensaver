@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { consumeClaudeCall } from "../src/lib/claude-call.mjs";
 import { getHost } from "../src/host/index.mjs";
 import { trackedCall } from "../src/lib/usage-context.mjs";
+import { STATUS_LINE_META, STATUS_LINE_URI, codexStatusLine } from "../src/lib/codex-status-line.mjs";
 import { runSearch } from "../src/tools/search.mjs";
 import { runEdit } from "../src/tools/edit.mjs";
 import { runSql } from "../src/tools/sql.mjs";
@@ -16,7 +17,7 @@ import { runInspect } from "../src/tools/inspect.mjs";
 
 const server = new McpServer({
   name: "tokensaver-code",
-  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.20",
+  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.21",
 }, {
   // Code Mode lists servers by name only: without this text the model does not
   // know what they offer. It costs context in every session, so keep it short.
@@ -41,10 +42,12 @@ async function sessionCwd() {
 const handle = (name, run) => async (args, extra) => {
   const cwd = args.cwd ? process.cwd() : await sessionCwd();
   const contextId = extra._meta?.["tokensaver/context"] ?? extra.sessionId;
-  const fromHook = getHost().name === "claude" ? consumeClaudeCall(extra._meta?.["claudecode/toolUseId"]) : undefined;
-  const sessionId = extra._meta?.["tokensaver/session"] ?? fromHook;
+  // Claude's session comes from the hook, Codex sends its thread with each call.
+  const fromHost = getHost().name === "claude" ? consumeClaudeCall(extra._meta?.["claudecode/toolUseId"]) : extra._meta?.threadId;
+  const sessionId = extra._meta?.["tokensaver/session"] ?? fromHost;
   return trackedCall(name, run, args, { cwd, contextId, sessionId });
 };
+const onCodex = getHost().name === "codex";
 const reuse = z.boolean().optional().describe("Requires visible prior view.");
 
 // --- Schemas (per MCP SDK zod shape) ---------------------------------------
@@ -109,6 +112,8 @@ server.registerTool(
   "Inspect",
   {
     description: "One of symbol, project, changed_files (impact/tests), stats. Heuristic links.",
+    // Codex lists footers by tool. Use an existing one: a separate tool would cost context.
+    ...(onCodex ? { title: "tokenSaver", _meta: STATUS_LINE_META } : {}),
     inputSchema: {
       cwd: z.string().optional(), symbol: z.string().min(1).max(200).optional(),
       project: z.boolean().optional(), stats: z.boolean().optional(), reuse,
@@ -195,5 +200,11 @@ server.registerTool(
   },
   handle("Run", runOutput),
 );
+
+if (onCodex) {
+  server.registerResource("statusline", STATUS_LINE_URI, { mimeType: "application/json" }, (uri, extra) => ({
+    contents: [{ uri: STATUS_LINE_URI, mimeType: "application/json", text: JSON.stringify(codexStatusLine(extra._meta)) }],
+  }));
+}
 
 await server.connect(new StdioServerTransport());

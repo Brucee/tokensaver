@@ -192,6 +192,14 @@ test("MCP failures inside direct and exec outputs earn no credit across deltas",
     JSON.stringify({ isError: true }),
     [{ type: "input_text", text: JSON.stringify({ isError: true }) }],
     '{"isError":false}{"isError":true}',
+    // Text forms from codex-cli 0.180: a script that threw, and an MCP request
+    // that failed in the client (for example response_too_large).
+    [{ type: "input_text", text: "Script failed\nWall time 0.1 seconds\nOutput:\n" },
+      { type: "input_text", text: "Script error:\ntool call error: response too large" }],
+    "Script terminated\nWall time 0.1 seconds\nOutput:\n",
+    "Wall time: 0.1000 seconds\nOutput:\ntool call error: response too large",
+    [{ type: "input_text", text: "Wall time: 0.1000 seconds\nOutput:" },
+      { type: "input_text", text: "tool call error: response too large" }],
   ];
   for (const name of ["mcp__code__Search", "exec"]) {
     for (const output of outputs) {

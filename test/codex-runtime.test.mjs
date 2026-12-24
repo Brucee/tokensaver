@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runtimeKey } from "../scripts/runtime.mjs";
@@ -51,11 +51,17 @@ test("Codex installs outside the plugin, reuses unchanged dependencies and isola
     save();
     assert.equal(run({ NO_INSTALL: "1" }).status, 1);
     assert.deepEqual(readdirSync(cache), []);
+    // Interrupted installs: only the old one is removed, the other may be running.
+    for (const name of [".install-old", ".install-new"]) {
+      mkdirSync(join(cache, name, "node_modules"), { recursive: true });
+    }
+    utimesSync(join(cache, ".install-old"), new Date(0), new Date(0));
     const first = run();
     assert.equal(first.status, 0, first.stderr);
     assert.equal(first.stdout.trim(), "1.0.0 1.0.0");
     const key = runtimeKey(lock);
-    assert.deepEqual(readdirSync(cache), [key]);
+    assert.deepEqual(readdirSync(cache).sort(), [".install-new", key].sort());
+    rmSync(join(cache, ".install-new"), { recursive: true });
     manifest.version = "1.0.1";
     save();
     assert.equal(run({ NO_INSTALL: "1" }).stdout, first.stdout);

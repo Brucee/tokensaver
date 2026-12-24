@@ -69,11 +69,53 @@ test("codex scan: usage, tools, exec-wrapped MCP calls, model, duration", () => 
     assert.equal(scan.saverCalls, 1);
     // Search: 2 base +1 extra glob +1 content_regex = 4 equivalent calls.
     assert.equal(scan.equivalentNativeToolCalls, 4);
+    assert.equal(scan.codeModeCalls, 1);
     assert.equal(scan.model, "gpt-6-luna");
     assert.equal(scan.usageByModel["gpt-6-luna"].turnCount, 2);
     assert.equal(scan.turnDurationMs, 5000);
     assert.ok(byteOffset > 0);
   } finally {
+    cleanup();
+  }
+});
+
+test("codex: exec calls count as Code Mode, only direct calls earn roundtrip estimates", () => {
+  const { dir, file, cleanup } = tmpRollout();
+  const previous = process.env.TOKENSAVER_HOME;
+  process.env.TOKENSAVER_HOME = dir;
+  const call = (id, name) => rec(undefined, "response_item", {
+    type: "custom_tool_call", call_id: id, name, status: "completed", arguments: "{}",
+    input: "await Promise.all([tools.mcp__code__Sql({}), tools.mcp__code__Search({})])",
+  });
+  const output = (id) => rec(undefined, "response_item", {
+    type: "custom_tool_call_output", call_id: id, output: [{ type: "input_text", text: "Script completed\nOutput:\n" }],
+  });
+  const usage = rec(undefined, "token_usage_record", { usage: USAGE });
+  const context = rec(undefined, "turn_context", { model: "gpt-6-luna" });
+  try {
+    // The call and its output reach the scanner in different hook events.
+    writeFileSync(file, context + usage + call("script", "exec"));
+    updateSessionFromTranscript("script", file, "codex");
+    appendFileSync(file, output("script"));
+    const script = updateSessionFromTranscript("script", file, "codex");
+    assert.equal(script.totalSaverCalls, 2);
+    assert.equal(script.codeModeCalls, 2);
+    assert.equal(script.accumulatedSavings.callsSaved, 0);
+    assert.equal(script.accumulatedSavings.tokensSaved, 0);
+
+    writeFileSync(file, context + usage + call("direct", "mcp__code__Sql") + output("direct"));
+    const direct = updateSessionFromTranscript("direct", file, "codex");
+    assert.equal(direct.codeModeCalls, 0);
+    assert.ok(direct.accumulatedSavings.callsSaved > 0);
+
+    appendFileSync(file, call("script", "exec") + output("script"));
+    const mixed = updateSessionFromTranscript("direct", file, "codex");
+    assert.equal(mixed.totalSaverCalls, 3);
+    assert.equal(mixed.codeModeCalls, 2);
+    assert.equal(mixed.accumulatedSavings.callsSaved, direct.accumulatedSavings.callsSaved);
+  } finally {
+    if (previous === undefined) delete process.env.TOKENSAVER_HOME;
+    else process.env.TOKENSAVER_HOME = previous;
     cleanup();
   }
 });

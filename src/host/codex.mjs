@@ -54,7 +54,7 @@ export const toolNames = {
 
 export const capabilities = {
   hostSettings: false,     // Codex config.toml layout not mapped yet
-  statusLine: false,       // Codex has its own TUI — no custom statusline hook
+  statusLine: false,       // nothing to register: the MCP server offers a footer, chosen in /statusline
   toolRedirect: true,      // verified live: envelope + additionalContext work
   nativeAgents: false,     // agents/*.md frontmatter is Claude-specific
   subagentFanout: true,    // spawn_agent verified: parallel, model:"gpt-6-luna" pin works, children inherit MCP

@@ -18,4 +18,4 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/tokensaver.mjs" doctor   # self-check: node ve
 
 - `doctor` checks files and registration, not runtime behavior — if hooks pass but savings show zero, look at tool-call rejections in the transcript instead (denied MCP calls don't count).
 - `status` output is JSON — read fields, don't grep prose.
-- After fixing what `doctor` flags (e.g. missing statusline registration — a Claude-only feature, the check self-skips on Codex), changes apply to new sessions unless the user reloads plugins.
+- After fixing what `doctor` flags (e.g. missing statusline registration — registration is Claude-only, the check self-skips on Codex), changes apply to new sessions unless the user reloads plugins.

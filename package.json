@@ -1,6 +1,6 @@
 {
   "name": "tokensaver",
-  "version": "1.0.20",
+  "version": "1.0.21",
   "description": "Local MCP tools for Claude Code and Codex. Search code, trace dependencies, verify edits, query databases and filter logs.",
   "type": "module",
   "scripts": {

@@ -665,6 +665,10 @@ function codexSaverCalls(payload) {
   return out;
 }
 
+// Codex reports a script that threw, and an MCP request that got no usable
+// reply (such as response_too_large), only as text at the start of the output.
+const RE_CODEX_ERROR_TEXT = /^(?:Script (?:failed|terminated)\n|(?:Wall time: [^\n]*\nOutput:\n)?tool call error:)/;
+
 // Exec output can contain several serialized MCP results. If any fails,
 // withhold credit for the wrapper: the rollout has no reliable per-call
 // success mapping. Direct MCP output is handled by the same parser.
@@ -672,7 +676,7 @@ function codexOutputFailed(output, depth = 0) {
   if (depth > 12) return true;
   if (typeof output === "string") {
     try { return codexOutputFailed(JSON.parse(output), depth + 1); } catch {}
-    return /["'](?:isError|is_error)["']\s*:\s*true/.test(output);
+    return RE_CODEX_ERROR_TEXT.test(output) || /["'](?:isError|is_error)["']\s*:\s*true/.test(output);
   }
   if (Array.isArray(output)) return output.some((item) => codexOutputFailed(item, depth + 1));
   if (output && typeof output === "object") {
@@ -762,7 +766,8 @@ export function scanCodexTranscriptDelta(path, fromOffset, highWater, pendingSav
       const savers = codexSaverCalls(payload);
       savers.forEach((s, i) => {
         const equiv = equivalentCallsFor(s.name, s.input);
-        if (equiv > 0) pendingSaver.set(`${key}#${i}`, { equiv, kind: ownToolKind(s.name) });
+        // An exec script is Codex's Code Mode: one turn can run many operations.
+        if (equiv > 0) pendingSaver.set(`${key}#${i}`, { equiv, kind: ownToolKind(s.name), codeMode: payload.name === "exec" });
       });
       for (const s of savers) {
         if (ownToolKind(s.name) === "Edit" && Array.isArray(s.input?.edits)) {
@@ -783,7 +788,7 @@ export function scanCodexTranscriptDelta(path, fromOffset, highWater, pendingSav
         if (k !== callId && !k.startsWith(callId + "#")) continue;
         const pending = pendingSaver.get(k);
         pendingSaver.delete(k);
-        if (!failed) creditSaverCall(scan, pending);
+        if (!failed) creditSaverCall(scan, pending, pending.codeMode === true);
       }
     }
   }

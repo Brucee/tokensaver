@@ -90,6 +90,55 @@ test("MCP stdio: short instructions, and a server installed under .codex is Code
   }
 });
 
+test("MCP stdio: Codex footer shows the displayed thread, Claude gets no footer", { timeout: 20_000 }, async () => {
+  const uri = "ui://tokensaver/footer";
+  for (const host of ["codex", "claude"]) {
+    const cwd = mkdtempSync(join(tmpdir(), "ts-footer-"));
+    const home = join(cwd, "home");
+    const client = new Client({ name: "footer-test", version: "1.0.0" });
+    try {
+      const env = { ...process.env, TOKENSAVER_HOST: host, TOKENSAVER_HOME: home };
+      delete env.CODEX_THREAD_ID;
+      await client.connect(new StdioClientTransport({
+        command: process.execPath, args: [resolve("servers/code-server.mjs")], cwd, env,
+      }));
+      const { tools } = await client.listTools();
+      const providers = tools.filter((tool) => tool._meta?.["openai/ui"]);
+      if (host === "claude") {
+        assert.deepEqual(providers, []);
+        assert.equal(client.getServerCapabilities().resources, undefined);
+        continue;
+      }
+      assert.deepEqual(providers.map((tool) => [tool.title, tool._meta["openai/ui"].entrypoints]),
+        [["tokenSaver", [{ type: "statusline", resourceUri: uri }]]]);
+      const footer = async (id) => {
+        const { contents } = await client.readResource({ uri,
+          _meta: { "com.openai/codex-statusline-state": { thread: { id } } } });
+        assert.equal(contents.length, 1);
+        assert.equal(contents[0].mimeType, "application/json");
+        return JSON.parse(contents[0].text);
+      };
+      const text = (tree) => tree.children[1].children[0];
+      mkdirSync(join(home, "sessions"), { recursive: true });
+      writeFileSync(join(home, "sessions", "thread-a.json"), JSON.stringify({ version: 1, parent: {
+        saverCalls: 3, codeModeCalls: 3, saverCallsByKind: { Search: 2, Sql: 1 },
+      } }));
+      // Codex names the calling thread in each request.
+      const log = "same line\n".repeat(400);
+      const run = await client.callTool({ name: "Run", arguments: { cwd, output: log }, _meta: { threadId: "thread-a" } });
+      assert.ok(!run.isError);
+      assert.match(text(await footer("thread-a")), /^3 calls · Search 2 · Sql 1 · \S+ fewer output tokens \(\d+%\)$/);
+      assert.equal(text(await footer("thread-b")), "0 calls");
+      assert.equal(text(await footer(undefined)), "0 calls");
+      writeFileSync(join(home, "settings.json"), '{"statusLine":false}');
+      assert.equal(await footer("thread-a"), null);
+    } finally {
+      await client.close();
+      rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  }
+});
+
 for (const host of ["claude", "codex"]) {
   test("MCP stdio: compact Search on " + host, { timeout: 15_000 }, async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ts-search-host-"));

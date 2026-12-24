@@ -6,13 +6,13 @@
 
 tokenSaver runs on your machine and requires no separate account or subscription. It sends no telemetry. The first dependency install and optional daily GitHub update check need a network connection. Tools that you configure to use remote databases or model providers connect to those services.
 
-## What's new in 1.0.20
+## What's new in 1.0.21
 
-- Claude Code Mode sessions now receive a short description of the tokenSaver tools. Before, the model saw only the server name.
-- Shell and built-in tool reminders appear once per suggested tool in each session or subagent, and again after compaction.
-- The MCP server recognizes a Codex installation from its own location. State, settings and SQL policy then come from the Codex home.
+- Codex CLI 0.178 or later can show tokenSaver calls and output reduction in its footer. Select **tokenSaver** in `/statusline`.
+- Codex savings no longer credit calls made inside `exec` scripts as avoided roundtrips. Sessions recorded before this release keep their inflated estimates.
+- Failed Codex scripts and MCP requests no longer count as successful calls.
 
-[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.20)
+[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.21)
 
 ## Try it in a project
 
@@ -53,7 +53,9 @@ On first load the MCP server installs its npm dependencies. On Codex, use Node 2
 
 ### What differs on Codex
 
-Same tools, same savings accounting — Codex state lives under `~/.codex/tokensaver/` and transcripts are read from `~/.codex/sessions/` rollouts. Tool redirect, savings, recall, post-compaction recovery and the multi-lens review (via `spawn_agent` instead of `Task`) all work. There is **no status line** — Codex has its own TUI and no statusline hook surface — and the `tokensaver:*` agent files are Claude-only, so the `Task(Explore)` rewrite does not apply.
+Same tools, same savings accounting — Codex state lives under `~/.codex/tokensaver/` and transcripts are read from `~/.codex/sessions/` rollouts. Tool redirect, savings, recall, post-compaction recovery and the multi-lens review (via `spawn_agent` instead of `Task`) all work. The status line needs one manual step (see below), and the `tokensaver:*` agent files are Claude-only, so the `Task(Explore)` rewrite does not apply.
+
+**Status line:** in Codex CLI 0.178 or later, open `/statusline`, choose **Choose a status line provider** and select **tokenSaver**. The footer shows the successful tokenSaver calls of the displayed thread and the measured output reduction. Hooks update the call counts, so they can lag until the next hook runs. Set `statusLine` to `false` to clear the footer.
 
 The review selects up to 7 lenses. On Codex it respects the concurrency limit reported by the available collaboration tools, counting the parent agent too. It launches batches or reuses completed reviewers for the remaining lenses.
 
@@ -88,13 +90,13 @@ Hooks read one JSON event from stdin. They write JSON only when the host needs a
 
 ### Savings
 
-Each successful tokenSaver call has an estimated equivalent number of native calls (10 edits across 3 files count as 13). The engine parses your transcript JSONL incrementally (byte-offset scanning, `requestId` dedup, failed results don't count) and rolls up session + daily + lifetime stats under `~/.claude/tokensaver/` (`~/.codex/tokensaver/` on Codex, parsed from `rollout-*.jsonl` — subagent usage is tracked per-agent and merged). On Claude Code the status line rotates the numbers; on Codex use `tokensaver savings`. Codex input accounting separates ordinary input, cache reads and cache writes. If a multi-call `exec` wrapper reports an error, the wrapper earns no savings credit because individual successful calls cannot be reliably identified. Previously recorded cost estimates keep their original calculation.
+Each successful tokenSaver call has an estimated equivalent number of native calls (10 edits across 3 files count as 13). The engine parses your transcript JSONL incrementally (byte-offset scanning, `requestId` dedup, failed results don't count) and rolls up session + daily + lifetime stats under `~/.claude/tokensaver/` (`~/.codex/tokensaver/` on Codex, parsed from `rollout-*.jsonl` — subagent usage is tracked per-agent and merged). On Claude Code the status line rotates the numbers; on Codex use the optional footer or `tokensaver savings`. Codex input accounting separates ordinary input, cache reads and cache writes. If a multi-call `exec` wrapper reports an error, the wrapper earns no savings credit because individual successful calls cannot be reliably identified. Previously recorded cost estimates keep their original calculation.
 
 ### Claude Code Mode
 
 A single [Code Mode](https://code.claude.com/docs/en/code-mode#trace-calls-from-code) script can run many tools in one model turn. tokenSaver recognizes both `repl_` and `toolu_cc_` call IDs and suppresses shell and edit-batching reminders inside scripts. Synthetic transcript entries contribute tool activity without changing the model, turn count or context size.
 
-The session segment shows successful tokenSaver calls by tool when all of them ran inside Code Mode. For mixed sessions, only direct calls contribute to estimated roundtrips, time, tokens and cost saved. The CLI field `codeModeCalls` counts the subset of `totalSaverCalls` made inside scripts. Previously saved statistics stay unchanged.
+The session segment shows successful tokenSaver calls by tool when all of them ran inside Code Mode. For mixed sessions, only direct calls contribute to estimated roundtrips, time, tokens and cost saved. The CLI field `codeModeCalls` counts the subset of `totalSaverCalls` made inside scripts. Codex `exec` scripts follow the same rule. Previously saved statistics stay unchanged, so older Codex sessions can still show inflated estimates.
 
 ### Recall
 

@@ -152,6 +152,34 @@ test("lifetimeStats aggregates sessions", () => {
   assert.equal(lt.sessionCount, 1);
 });
 
+test("two compactions and a resume neither lose nor repeat savings", () => {
+  const path = join(HOME, "compactions.jsonl");
+  const id = "compactions";
+  const model = "claude-sonnet-4-6";
+  const work = (n) => assistant("r" + n, model, {}, [{ id: "c" + n, name: SEARCH }]) + "\n" + toolResult("c" + n) + "\n";
+  const compaction = (n) => [
+    { type: "system", subtype: "compact_boundary", uuid: "b" + n, compactMetadata: { trigger: "auto" } },
+    { type: "user", isCompactSummary: true, message: { role: "user", content: "Summary of " + SEARCH } },
+  ].map((r) => JSON.stringify(r) + "\n").join("");
+  writeFileSync(path, work(1));
+  const first = updateSessionFromTranscript(id, path);
+  const perCall = first.accumulatedSavings.callsSaved;
+  assert.ok(perCall > 0);
+  for (const n of [1, 2]) {
+    appendFileSync(path, compaction(n));
+    assert.equal(updateSessionFromTranscript(id, path).totalSaverCalls, n);
+    appendFileSync(path, work(n + 1));
+    updateSessionFromTranscript(id, path);
+  }
+  // Resume: the same file again with no new bytes, then one more call.
+  assert.equal(updateSessionFromTranscript(id, path).totalSaverCalls, 3);
+  appendFileSync(path, work(4));
+  const state = updateSessionFromTranscript(id, path);
+  assert.equal(state.totalSaverCalls, 4);
+  assert.equal(state.usage.turnCount, 4);
+  assert.ok(Math.abs(state.accumulatedSavings.callsSaved - 4 * perCall) < 1e-9);
+});
+
 test("mixed session credits only direct calls for roundtrip estimates", () => {
   const path = join(HOME, "mixed.jsonl");
   writeFileSync(path, [

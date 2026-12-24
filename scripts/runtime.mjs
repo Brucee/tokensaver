@@ -1,7 +1,7 @@
 // Codex reviews the entire installed plugin. Keep npm writes outside that tree.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import Module from "node:module";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -44,6 +44,19 @@ function install(dir, command) {
   if (result.status !== 0) throw result.error ?? Error("npm " + command + " failed in " + dir);
 }
 
+// A host that kills the server during npm ci leaves its staging directory
+// behind. Another server may still be installing, so remove only old ones.
+function removeStaleInstalls(parent) {
+  try {
+    for (const name of readdirSync(parent)) {
+      const path = join(parent, name);
+      if (name.startsWith(".install-") && Date.now() - statSync(path).mtimeMs > 3600000) {
+        rmSync(path, { recursive: true, force: true });
+      }
+    }
+  } catch { /* Cleanup must never stop the server. */ }
+}
+
 function populate(dir, manifest, lock) {
   const parent = resolve(dir, "..");
   mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -82,6 +95,7 @@ export function useRuntime({ allowInstall = false } = {}) {
   const dir = resolve(home, "runtime", runtimeKey(lock));
   const rel = relative(root, dir);
   if (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep)) throw Error("Set TOKENSAVER_HOME outside the plugin directory");
+  if (allowInstall) removeStaleInstalls(resolve(dir, ".."));
   if (existsSync(dir)) {
     if (!ready(dir, manifest, lock)) throw Error("Incomplete runtime. Move aside " + dir + " and restart tokenSaver.");
   } else {
