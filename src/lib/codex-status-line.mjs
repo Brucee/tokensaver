@@ -3,6 +3,7 @@
 import { loadSettings } from "./config.mjs";
 import { loadSessionState, sessionStatsSummary } from "./savings.mjs";
 import { compactNumber, plainCount } from "./format.mjs";
+import { codexStatusItems } from "./codex-status-items.mjs";
 
 export const STATUS_LINE_URI = "ui://tokensaver/footer";
 export const STATUS_LINE_META = {
@@ -10,11 +11,18 @@ export const STATUS_LINE_META = {
 };
 const STATE_KEY = "com.openai/codex-statusline-state";
 
+// First line: the user's own Codex items. Second line: tokenSaver.
 // A null tree clears the footer.
 export function codexStatusLine(meta) {
+  const state = meta?.[STATE_KEY];
+  const items = codexStatusItems(state).flatMap((item, i) => i ? [" · ", item] : [item]);
+  const lines = items.length ? [{ type: "text", children: items }] : [];
   const settings = loadSettings();
-  if (settings.enabled === false || settings.statusLine === false) return null;
-  const threadId = meta?.[STATE_KEY]?.thread?.id;
+  if (settings.enabled !== false && settings.statusLine !== false) lines.push(savingsLine(state?.thread?.id));
+  return lines.length ? { type: "col", props: { gap: 0 }, children: lines } : null;
+}
+
+function savingsLine(threadId) {
   const stats = sessionStatsSummary(loadSessionState(threadId), threadId);
   const calls = stats.totalSaverCalls;
   const parts = [calls + (calls === 1 ? " call" : " calls")];

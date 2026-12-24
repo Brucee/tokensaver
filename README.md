@@ -6,13 +6,13 @@
 
 tokenSaver runs on your machine and requires no separate account or subscription. It sends no telemetry. The first dependency install and optional daily GitHub update check need a network connection. Tools that you configure to use remote databases or model providers connect to those services.
 
-## What's new in 1.0.21
+## What's new in 1.0.22
 
-- Codex CLI 0.178 or later can show tokenSaver calls and output reduction in its footer. Select **tokenSaver** in `/statusline`.
-- Codex savings no longer credit calls made inside `exec` scripts as avoided roundtrips. Sessions recorded before this release keep their inflated estimates.
+- The Codex footer keeps the items you configured (model, context, limits and others) above the tokenSaver line, and shows when the usage limits reset. In Codex CLI 0.178 or later, select **tokenSaver** in `/statusline`.
+- Codex savings no longer credit calls made inside `exec` scripts as avoided roundtrips. Sessions recorded before 1.0.21 keep their inflated estimates.
 - Failed Codex scripts and MCP requests no longer count as successful calls.
 
-[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.21)
+[Update and restart your session](#update) · [Release notes](https://github.com/Brucee/tokensaver/releases/tag/v1.0.22)
 
 ## Try it in a project
 
@@ -55,7 +55,7 @@ On first load the MCP server installs its npm dependencies. On Codex, use Node 2
 
 Same tools, same savings accounting — Codex state lives under `~/.codex/tokensaver/` and transcripts are read from `~/.codex/sessions/` rollouts. Tool redirect, savings, recall, post-compaction recovery and the multi-lens review (via `spawn_agent` instead of `Task`) all work. The status line needs one manual step (see below), and the `tokensaver:*` agent files are Claude-only, so the `Task(Explore)` rewrite does not apply.
 
-**Status line:** in Codex CLI 0.178 or later, open `/statusline`, choose **Choose a status line provider** and select **tokenSaver**. The footer shows the successful tokenSaver calls of the displayed thread and the measured output reduction. Hooks update the call counts, so they can lag until the next hook runs. Set `statusLine` to `false` to clear the footer.
+**Status line:** in Codex CLI 0.178 or later, open `/statusline`, choose **Choose a status line provider** and select **tokenSaver**. The first line keeps the items you chose for the Codex status line, in the same order, and adds the reset time to the usage limits. The second line shows the successful tokenSaver calls of the displayed thread and the measured output reduction. Codex does not send pull request, branch change or task progress data to providers, so those items are missing. Hooks update the call counts, so they can lag until the next hook runs. Set `statusLine` to `false` to hide the tokenSaver line.
 
 The review selects up to 7 lenses. On Codex it respects the concurrency limit reported by the available collaboration tools, counting the parent agent too. It launches batches or reuses completed reviewers for the remaining lenses.
 

@@ -118,7 +118,8 @@ test("MCP stdio: Codex footer shows the displayed thread, Claude gets no footer"
         assert.equal(contents[0].mimeType, "application/json");
         return JSON.parse(contents[0].text);
       };
-      const text = (tree) => tree.children[1].children[0];
+      // No configured Codex items in these snapshots: tokenSaver is the only line.
+      const text = (tree) => tree.children[0].children[1].children[0];
       mkdirSync(join(home, "sessions"), { recursive: true });
       writeFileSync(join(home, "sessions", "thread-a.json"), JSON.stringify({ version: 1, parent: {
         saverCalls: 3, codeModeCalls: 3, saverCallsByKind: { Search: 2, Sql: 1 },

@@ -17,7 +17,7 @@ import { runInspect } from "../src/tools/inspect.mjs";
 
 const server = new McpServer({
   name: "tokensaver-code",
-  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.21",
+  version: process.env.TOKENSAVER_BUNDLE_VERSION ?? "1.0.22",
 }, {
   // Code Mode lists servers by name only: without this text the model does not
   // know what they offer. It costs context in every session, so keep it short.
